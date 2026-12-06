@@ -596,7 +596,9 @@ export async function handleIllustrationTools(request) {
  * "도덕적 bend" 처럼 섞는다(2026-12-06 품질 측정). 성경 책 약칭·JW 같은 짧은 대문자 약어는 허용.
  */
 export function hasForeignScript(text) {
-  const s = String(text || '');
+  // "jw.org" 는 그림 설명에 그대로 나오는 정상 표기다. 이것을 영어 섞임으로 잡아 요약을 비워 버린 일이 있다
+  // (id 348·349, 재생성 시험 2026-12-06).
+  const s = String(text || '').replace(/jw\.org/gi, '');
   if (/[぀-ヿ一-鿿豈-﫿]/.test(s)) return true;
   // 베트남어 등 악센트 붙은 라틴 문자 — gemma 가 "cảnh계" 처럼 섞은 적이 있다(전수 점검 2026-12-06, id 142).
   if (/[\u00c0-\u024f\u1e00-\u1eff]/.test(s)) return true;

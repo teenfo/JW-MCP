@@ -247,3 +247,8 @@ test('외국 문자: 베트남 문자가 섞인 낱말을 잡는다', () => {
   assert.equal(hfs('cảnh계하는 내용'), true);
   assert.equal(hfs('경계하는 내용'), false);
 });
+
+test('외국 문자: jw.org 표기는 섞임으로 보지 않는다', () => {
+  assert.equal(hfs('jw.org의 「돈에 대한 올바른 생각」 기사를 보여 줍니다.'), false);
+  assert.equal(hfs('jw.org 에서 hello 를'), true);
+});
