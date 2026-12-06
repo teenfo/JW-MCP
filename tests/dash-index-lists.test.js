@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { openIndex } from '../src/tools/illustration-index.js';
 import { openVideoIndex } from '../src/tools/video-index.js';
-import { listIllustrations, listVideos, videoSegments } from '../src/dash/index-lists.js';
+import { listIllustrations, listVideos, videoSegments, illustrationImage } from '../src/dash/index-lists.js';
 
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jw-lists-'));
@@ -106,4 +106,17 @@ test('동영상 구간: 시각·경험담·맞은 구간 표시, 없는 id 는 n
   // 목록에서 제목 낱말로 맞았으면 상세에서도 맞은 구간이 있어야 한다.
   assert.equal(listVideos({ q: '월간 박해' }, { dbPath: vp }).items[0].hits, 1);
   assert.deepEqual(videoSegments(1, { q: '월간 박해' }, { dbPath: vp }).segments.map((s) => s.matched), [false, true]);
+});
+
+test('삽화 그림은 DB 의 wol 경로로만 받아 넘기고, 이미지가 아니면 502', async () => {
+  const { ip } = fixture();
+  const seen = [];
+  const ok = (type) => async (url) => { seen.push(url); return { ok: true, status: 200, headers: new Map([['content-type', type]]), arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }; };
+  const r = await illustrationImage(1, {}, { dbPath: ip, fetcher: ok('image/jpeg') });
+  assert.equal(r.type, 'image/jpeg');
+  assert.equal(r.buf.length, 3);
+  assert.deepEqual(seen, ['https://wol.jw.org/ko/wol/mp/a/1']);
+  const bad = await illustrationImage(2, {}, { dbPath: ip, fetcher: ok('text/html') });
+  assert.equal(bad.status, 502);
+  assert.equal((await illustrationImage(999, {}, { dbPath: ip, fetcher: ok('image/jpeg') })).status, 404);
 });

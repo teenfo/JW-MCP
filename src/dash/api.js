@@ -29,7 +29,7 @@ import { getCurrentIssue, getCurrentWatchtowerIssue } from '../tools/rtf-utils.j
 import { allTools } from '../tools/registry.js';
 import { readFileSync } from 'node:fs';
 import { indexReportPath } from '../tools/illustration-index.js';
-import { listIllustrations, listVideos, videoSegments } from './index-lists.js';
+import { listIllustrations, listVideos, videoSegments, illustrationImage } from './index-lists.js';
 
 /** 월간 색인 갱신 보고서 — 없거나 깨졌으면 null */
 function readIndexReport() {
@@ -304,6 +304,17 @@ export function buildDashRouter({ stats, users, internalToken }) {
   const q = (req) => ({ ...req.query, page: intParam(req.query.page, 1, 1, 10000), size: intParam(req.query.size, 30, 1, 100) });
   router.get('/illustrations', (req, res) => res.json(listIllustrations(q(req))));
   router.get('/videos', (req, res) => res.json(listVideos(q(req))));
+  router.get('/illustrations/:id/image', async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: 'bad_id' });
+    try {
+      const r = await illustrationImage(id, { size: req.query.size === 'small' ? 'small' : 'full' });
+      if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error });
+      res.set('Content-Type', r.type).set('Cache-Control', 'private, max-age=604800').send(r.buf);
+    } catch (e) {
+      res.status(502).json({ ok: false, error: String(e.message || e).slice(0, 200) });
+    }
+  });
   router.get('/videos/:id/segments', (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: 'bad_id' });

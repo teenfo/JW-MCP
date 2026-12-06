@@ -62,6 +62,7 @@ HOSUB_JW_TOKEN=<jw-mcp .env 의 JW_INTERNAL_TOKEN 과 같은 값>
 | GET | `/illustrations?q&tag&person&pub&issue&page&size` | 삽화 색인 목록 (12절) |
 | GET | `/videos?q&source&experience&page&size` | 동영상 색인 목록 (12절) |
 | GET | `/videos/{id}/segments?q` | 동영상 한 편의 구간 (12절) |
+| GET | `/illustrations/{id}/image?size=full\|small` | 삽화 그림 바이트 (12절) |
 
 `user_id` 형식은 `u_` + 24자리 소문자 hex → 정규식 `^u_[0-9a-f]{24}$`
 
@@ -411,7 +412,10 @@ hosub 의 `config/registry.yaml` 에 아래를 넣으면 기존 "서비스" 패�
     "people": [{ "name": "다윗", "n": 5 }] } }                                  // 많은 순 60개
 ```
 
-그림 주소는 wol.jw.org 의 공개 이미지다 — 브라우저가 직접 불러온다.
+그림 주소(`image`)는 wol.jw.org 의 공개 이미지지만, 휴대폰 브라우저에서 바로 열리지 않는 경우가
+있어(2026-12-06) 화면은 `GET /illustrations/{id}/image` 로 서버를 거쳐 받는다. 응답은 이미지 바이트
+(`Content-Type: image/*`, `Cache-Control: private, max-age=604800`), 없는 id 는 404, 원본이 이미지가
+아니면 502(JSON). `size=small` 은 WOL 의 60px 썸네일이라 목록에는 기본값(full)을 쓴다.
 
 ### `GET /videos`
 
