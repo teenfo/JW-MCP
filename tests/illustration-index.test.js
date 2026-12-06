@@ -1,0 +1,106 @@
+/**
+ * 삽화 색인 — 파서·검색 단위 테스트(네트워크 없음).
+ * HTML 조각은 2026-12-06 wol.jw.org 「파수대」 2026년 10월호(문서 2026602) 구조를 따른다.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+
+import {
+  parseFigures,
+  parseParaRefs,
+  splitTerms,
+  scriptureKey,
+  searchIllustrations,
+  SCHEMA,
+} from '../src/tools/illustration-index.js';
+
+const HTML = `<html><body><article id="article" class="article document pub-w docId-2026602 pub-w26 docClass-40">
+<header><p class="contextTtl"><span class="pageNum" data-no="12"></span><strong>2026년 12월 14-20일</strong></p>
+<h1><strong>우리는 여호와께서 오늘날 이루시는 기적에 참여하고 있습니다</strong></h1></header>
+<p><span class="parNum" data-pnum="1">1</span> 첫째 항입니다 (<a class="b" data-bid="1-1">시편 23:1</a>).</p>
+<h2>놀라운 증가</h2>
+<p><span class="parNum" data-pnum="3">3</span> 1914년 이후 증가했습니다 (<a class="b" data-bid="2-1">이사야 60:22</a>).</p>
+<figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/598" data-img-small-src="/ko/wol/mp/r8/lp-ko/w26/2026/597" alt="삽화 모음: 증가하는 과정을 보여 주는 그래프." width="1920" height="1080">
+<figcaption class="figcaption"><p>1914년 이후로 놀랍게 증가하는 기적을 보아 왔습니다 (3항 참조)</p></figcaption></figure>
+<span class="pageNum" data-no="14"></span>
+<h2>사랑</h2>
+<p><span class="parNum" data-pnum="14">14</span> 사랑을 나타냅니다.</p>
+<p><span class="parNum" data-pnum="15">15</span> 서로 돕습니다 (<a class="b" data-bid="3-1">요한복음 13:35</a>).</p>
+<figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/600" alt="한 형제가 자매에게 생수병을 전달합니다." width="1200" height="451">
+<figcaption class="figcaption"><p>진실한 사랑을 나타냅니다 (14, 15항 참조)<a class="fn" href="#">b</a></p></figcaption></figure>
+<div class="boxSupplement"><div class="boxTtl">기도하는 법</div><div class="boxContent">
+<figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/601" alt="가족이 함께 기도합니다."></figure></div></div>
+<figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/598" alt="중복"></figure>
+</article></body></html>`;
+
+test('그림 제목의 항 참조를 푼다', () => {
+  assert.deepEqual(parseParaRefs('놀랍게 증가 (3항 참조)'), [3]);
+  assert.deepEqual(parseParaRefs('사랑 (14, 15항 참조)'), [14, 15]);
+  assert.deepEqual(parseParaRefs('예 (4-6항 참조)'), [4, 5, 6]);
+  assert.deepEqual(parseParaRefs('참조 없음'), []);
+});
+
+test('그림마다 주소·설명·제목·면·소제목·항·성구를 뽑는다', () => {
+  const r = parseFigures(HTML);
+  assert.equal(r.docid, 2026602);
+  assert.equal(r.symbol, 'w');
+  assert.equal(r.week, '2026년 12월 14-20일');
+  assert.equal(r.figures.length, 3, '같은 그림 주소는 한 번만');
+
+  const [a, b, c] = r.figures;
+  assert.equal(a.img_src, '/ko/wol/mp/r8/lp-ko/w26/2026/598');
+  assert.equal(a.img_small_src, '/ko/wol/mp/r8/lp-ko/w26/2026/597');
+  assert.equal(a.page, 12);
+  assert.equal(a.heading, '놀라운 증가');
+  assert.equal(a.para_refs, '3');
+  assert.match(a.para_text, /^3\. 1914년/);
+  assert.match(a.scriptures, /60:22/);
+  assert.equal(a.scripture_keys, ' 23:60 ');
+
+  assert.equal(b.page, 14);
+  assert.equal(b.caption, '진실한 사랑을 나타냅니다 (14, 15항 참조)', '각주 표시는 뺀다');
+  assert.equal(b.para_refs, '14,15');
+  assert.equal(b.scripture_keys, ' 43:13 ');
+
+  assert.equal(c.in_box, 1);
+  assert.equal(c.heading, '기도하는 법');
+  assert.equal(c.para_refs, null);
+  assert.match(c.para_text, /^15\./, '항 참조가 없으면 바로 앞 항을 맥락으로');
+});
+
+test('검색어를 나눈다', () => {
+  assert.deepEqual(splitTerms('감사 기도, 가족'), ['감사', '기도', '가족']);
+});
+
+test('성구 검색 키', () => {
+  assert.equal(scriptureKey('시편 23'), ' 19:23 ');
+  assert.equal(scriptureKey('요한복음 13:35'), ' 43:13 ');
+});
+
+function memDb() {
+  const db = new Database(':memory:');
+  db.exec(SCHEMA);
+  const ins = db.prepare(`INSERT INTO illustrations (img_src, docid, doc_url, pub_symbol, issue, article_title, alt, caption, keywords, scripture_keys)
+    VALUES (?, 1, 'u', 'w', ?, ?, ?, ?, ?, ?)`);
+  ins.run('/a', '2026-01', '기사 A', '가족이 함께 기도합니다', '기도', '기도, 가족 숭배', ' 19:23 ');
+  ins.run('/b', '2026-05', '기사 B', '형제가 감사 카드를 씁니다', '감사를 표현하십시오', '감사', ' 43:13 ');
+  ins.run('/c', '2026-06', '기사 C', '청소년이 학교에서 증거합니다', '용기', '청소년, 용기', null);
+  return db;
+}
+
+test('주제어 검색은 가중치 순으로', () => {
+  const db = memDb();
+  const rows = searchIllustrations(db, { query: '감사' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].img_src, '/b');
+  const two = searchIllustrations(db, { query: '기도 용기' });
+  assert.deepEqual(two.map((r) => r.img_src).sort(), ['/a', '/c']);
+});
+
+test('성구·호 조건으로 좁힌다', () => {
+  const db = memDb();
+  assert.deepEqual(searchIllustrations(db, { scripture: '시편 23:4' }).map((r) => r.img_src), ['/a']);
+  assert.deepEqual(searchIllustrations(db, { query: '기도 용기', since: '2026-06' }).map((r) => r.img_src), ['/c']);
+});

@@ -1,0 +1,385 @@
+/**
+ * 출판물 삽화 색인 — illustration_search 도구와 색인 파서·스키마.
+ *
+ * ## 무엇을 저장하나
+ *
+ * **그림 파일은 저장하지 않는다.** wol.jw.org 문서의 `<figure>` 에서 아래 정보만 뽑는다.
+ *
+ * - 그림 주소 `img[src]` (`/ko/wol/mp/r8/lp-ko/w26/2026/598` 꼴) — 필요할 때 열어 본다
+ * - 그림 설명 `img[alt]` — 대개 "삽화 모음: … 1. … 2. …" 처럼 장면을 자세히 적는다
+ * - 그림 제목 `figcaption` — 대개 "(3항 참조)" 로 관련 항을 가리킨다
+ * - 출처: 출판물·호·면(`span.pageNum`)·문서 번호·기사 제목·연구 주간
+ * - 맥락: 가장 가까운 소제목, 참조 항(없으면 바로 앞 항)의 본문 앞부분과 인용 성구
+ *
+ * 요약·주제어(summary/keywords)는 색인 수집 뒤 로컬 LLM 이 채운다
+ * (scripts/enrich-illustrations.js). 비어 있어도 검색은 된다.
+ *
+ * ## 이 파일의 경계
+ *
+ * - `parseFigures` 는 HTML 문자열만 받는다 — 네트워크 없이 테스트한다.
+ * - 도구(illustration_search)는 **서버 디스크의 SQLite 만 읽는다.** 외부 요청이 없다.
+ *   수집(네트워크)은 scripts/build-illustration-index.js 의 몫이고 safeFetch 를 거친다.
+ * - 색인 DB 는 저장소에 커밋하지 않는다(공개 저장소). 기본 위치 `data/illustrations.db`
+ *   (gitignore), `JW_ILLUSTRATIONS_DB` 로 변경.
+ *
+ * ## 검색 방식
+ *
+ * 한국어는 조사가 붙어 FTS 토큰이 어긋나고("감사를" ≠ "감사"), trigram 은 두 글자
+ * 검색어("감사")를 못 찾는다. 색인이 수천 건 규모라 **LIKE 부분 일치 + 필드 가중치**로
+ * 충분하다. 성구 검색은 책 번호·장으로 정규화한 열(`scripture_keys`)로 한다.
+ */
+
+import * as cheerio from 'cheerio';
+import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { clean, parseCitation, resolveBook, bookLabel } from './wol-document.js';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export function illustrationsDbPath() {
+  return process.env.JW_ILLUSTRATIONS_DB || path.join(ROOT, 'data', 'illustrations.db');
+}
+
+// ============================================================================
+// 스키마
+// ============================================================================
+
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS illustrations (
+  id             INTEGER PRIMARY KEY,
+  img_src        TEXT NOT NULL,          -- /ko/wol/mp/r8/lp-ko/w26/2026/598
+  img_small_src  TEXT,
+  lang           TEXT NOT NULL DEFAULT 'KO',
+  pub_symbol     TEXT,                   -- w, mwb, lff …
+  pub_label      TEXT,                   -- 「파수대」(연구용) 2026년 10월호
+  issue          TEXT,                   -- 2026-10 (정기 간행물만)
+  docid          INTEGER NOT NULL,
+  doc_url        TEXT NOT NULL,
+  article_title  TEXT,
+  study_week     TEXT,                   -- 2026년 12월 14-20일 (연구 기사만)
+  page           INTEGER,                -- 인쇄본 면
+  heading        TEXT,                   -- 가장 가까운 소제목(상자 안이면 상자 제목)
+  in_box         INTEGER NOT NULL DEFAULT 0,
+  alt            TEXT,
+  caption        TEXT,
+  para_refs      TEXT,                   -- "3" / "14,15"
+  para_text      TEXT,                   -- 참조 항 본문 앞부분(맥락용)
+  scriptures     TEXT,                   -- 참조 항의 성구 인용(표시용)
+  scripture_keys TEXT,                   -- " 19:23 45:1 " (책번호:장, 검색용)
+  width          INTEGER,
+  height         INTEGER,
+  summary        TEXT,                   -- 로컬 LLM: 2문장 요약
+  keywords       TEXT,                   -- 로컬 LLM: 주제어 쉼표 구분
+  enriched_model TEXT,
+  collected_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (docid, img_src)
+);
+CREATE INDEX IF NOT EXISTS idx_illus_pub ON illustrations (pub_symbol, issue);
+CREATE TABLE IF NOT EXISTS sources (
+  docid        INTEGER PRIMARY KEY,
+  pub_symbol   TEXT,
+  pub_label    TEXT,
+  issue        TEXT,
+  title        TEXT,
+  figures      INTEGER,
+  fetched_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+// ============================================================================
+// 파싱
+// ============================================================================
+
+const PARA_REF_RE = /\(([\d,\s\-–~]+)\s*항(?:과 [^)]*)?\s*참조\)/;
+
+/** "(3항 참조)", "(14, 15항 참조)", "(4-6항 참조)" → [3] / [14,15] / [4,5,6] */
+export function parseParaRefs(caption) {
+  const m = String(caption || '').match(PARA_REF_RE);
+  if (!m) return [];
+  const out = [];
+  for (const part of m[1].split(',')) {
+    const r = part.trim().match(/^(\d+)(?:\s*[-–~]\s*(\d+))?$/);
+    if (!r) continue;
+    const a = parseInt(r[1], 10);
+    const b = r[2] ? parseInt(r[2], 10) : a;
+    for (let i = a; i <= b && i - a < 20; i++) out.push(i);
+  }
+  return out;
+}
+
+function citationsIn($, el, langCode) {
+  const refs = [];
+  const groups = new Map();
+  $(el)
+    .find('a.b')
+    .each((_, a) => {
+      const bid = String($(a).attr('data-bid') || '').split('-')[0] || `_${refs.length}`;
+      if (!groups.has(bid)) groups.set(bid, { book: null, chapter: null });
+      const ref = parseCitation($(a).text(), groups.get(bid), langCode);
+      if (ref.text) refs.push(ref);
+    });
+  return refs;
+}
+
+function refLabel(ref, langCode) {
+  if (!ref.book) return ref.text;
+  const name = bookLabel(ref.book, langCode);
+  return ref.chapter ? `${name} ${ref.chapter}${ref.verses ? `:${ref.verses}` : ''}` : name;
+}
+
+/**
+ * 문서 HTML 에서 그림을 뽑는다.
+ *
+ * @returns {{ docid, symbol, title, week, figures: object[] }}
+ */
+export function parseFigures(html, { langCode = 'KO' } = {}) {
+  const $ = cheerio.load(html);
+  const article = $('article').first();
+  const cls = article.attr('class') || '';
+  const docid = parseInt((cls.match(/\bdocId-(\d+)\b/) || [])[1], 10) || null;
+  const symbol = (cls.match(/\bpub-([a-z][a-z0-9]*)\b/i) || [])[1] || null;
+  const title = clean(article.find('h1').first().text());
+  const week = clean(article.find('header p.contextTtl, p.contextTtl').first().text()) || null;
+
+  // 번호 항: 번호 → { text, refs }
+  const paragraphs = new Map();
+  article.find('p').each((_, p) => {
+    const pnum = $(p).find('span.parNum').attr('data-pnum');
+    if (!pnum) return;
+    const n = parseInt(pnum, 10);
+    if (paragraphs.has(n)) return;
+    const text = clean($(p).text()).replace(new RegExp(`^${pnum}\\s+`), '');
+    paragraphs.set(n, { text, refs: citationsIn($, p, langCode) });
+  });
+
+  // 문서 순서대로 훑으며 면·소제목·직전 항을 따라간다.
+  let page = null;
+  let heading = null;
+  let lastPara = null;
+  const figures = [];
+
+  article.find('span.pageNum, h2, h3, p, figure').each((_, node) => {
+    const $n = $(node);
+    if ($n.is('span.pageNum')) {
+      const no = parseInt($n.attr('data-no'), 10);
+      if (no) page = no;
+      return;
+    }
+    if ($n.is('h2, h3')) {
+      if (!$n.closest('.boxSupplement').length && !$n.closest('header').length) heading = clean($n.text()) || heading;
+      return;
+    }
+    if ($n.is('p')) {
+      const pnum = $n.find('span.parNum').attr('data-pnum');
+      if (pnum && !$n.closest('.boxSupplement').length) lastPara = parseInt(pnum, 10);
+      return;
+    }
+
+    // figure
+    const img = $n.find('img').first();
+    const src = img.attr('src');
+    if (!src || !/\/wol\/mp\//.test(src)) return;
+    const box = $n.closest('.boxSupplement');
+    // 그림 제목 끝의 각주 표시(a.fn → "…(1항 참조)b")는 뺀다.
+    const cap = $n.find('figcaption').clone();
+    cap.find('a.fn, sup').remove();
+    const caption = clean(cap.text()).replace(/\)\s*[a-z]$/, ')');
+    const refs = parseParaRefs(caption);
+    const ctxParas = (refs.length ? refs : lastPara ? [lastPara] : []).filter((n) => paragraphs.has(n));
+    const paraText = ctxParas.map((n) => `${n}. ${paragraphs.get(n).text}`).join(' ').slice(0, 700);
+    const scr = ctxParas.flatMap((n) => paragraphs.get(n).refs);
+    const keys = new Set();
+    for (const r of scr) if (r.book && r.chapter) keys.add(`${r.book}:${r.chapter}`);
+
+    figures.push({
+      img_src: src,
+      img_small_src: img.attr('data-img-small-src') || null,
+      alt: clean(img.attr('alt')) || null,
+      caption: caption || null,
+      page,
+      heading: box.length ? clean(box.find('.boxTtl').first().text()) || heading : heading,
+      in_box: box.length ? 1 : 0,
+      para_refs: refs.length ? refs.join(',') : null,
+      para_text: paraText || null,
+      scriptures: [...new Set(scr.map((r) => refLabel(r, langCode)))].join('; ') || null,
+      scripture_keys: keys.size ? ` ${[...keys].join(' ')} ` : null,
+      width: parseInt(img.attr('width'), 10) || null,
+      height: parseInt(img.attr('height'), 10) || null,
+    });
+  });
+
+  // 같은 그림이 한 문서에 두 번(본문·상자) 실리면 하나만.
+  const seen = new Set();
+  return {
+    docid,
+    symbol,
+    title,
+    week,
+    figures: figures.filter((f) => (seen.has(f.img_src) ? false : seen.add(f.img_src))),
+  };
+}
+
+// ============================================================================
+// DB
+// ============================================================================
+
+export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = {}) {
+  const Database = require('better-sqlite3');
+  if (readonly && !existsSync(dbPath)) return null;
+  const db = new Database(dbPath, { readonly, fileMustExist: readonly });
+  if (!readonly) db.exec(SCHEMA);
+  return db;
+}
+
+// ============================================================================
+// 검색
+// ============================================================================
+
+/** 검색어 하나가 각 필드에 있으면 더하는 점수. 설명(alt)·제목(caption)·주제어가 핵심. */
+const FIELD_WEIGHTS = [
+  ['keywords', 5],
+  ['caption', 4],
+  ['alt', 3],
+  ['summary', 3],
+  ['heading', 2],
+  ['article_title', 2],
+  ['para_text', 1],
+];
+
+/** "감사 기도, 가족" → ['감사', '기도', '가족'] */
+export function splitTerms(query) {
+  return [...new Set(String(query || '').split(/[\s,·/]+/).map((t) => t.trim()).filter((t) => t.length >= 1))].slice(0, 8);
+}
+
+/**
+ * 성구 문자열 → 검색 키 " 책:장 ". "시편 23", "시 23:4", "Psalm 23" 모두 받는다.
+ * 절은 무시한다(그림 맥락은 항 단위라 장 일치로 충분).
+ */
+export function scriptureKey(scripture, langCode = 'KO') {
+  const m = String(scripture || '').trim().match(/^(.+?)\s*(\d+)(?:\s*[:：장]\s*\d.*)?$/);
+  if (!m) return null;
+  const book = resolveBook(m[1].trim(), langCode);
+  return ` ${book}:${parseInt(m[2], 10)} `;
+}
+
+export function searchIllustrations(db, { query, scripture, pub, since, limit = 8, langwritten = 'KO' } = {}) {
+  const terms = splitTerms(query);
+  const where = [];
+  const params = [];
+  let score = '0';
+
+  if (terms.length) {
+    const parts = [];
+    for (const t of terms) {
+      const like = `%${t.replace(/[%_]/g, '')}%`;
+      for (const [col, w] of FIELD_WEIGHTS) {
+        parts.push(`(CASE WHEN ${col} LIKE ? THEN ${w} ELSE 0 END)`);
+        params.push(like);
+      }
+    }
+    score = parts.join(' + ');
+  }
+  // score 자리의 ? 들이 WHERE 의 ? 보다 먼저 온다.
+  const scoreParams = params.splice(0);
+
+  if (scripture) {
+    const key = scriptureKey(scripture, langwritten);
+    if (!key) throw new Error(`성구를 알아보지 못했습니다: "${scripture}" (예: "시편 23", "요한복음 3:16")`);
+    where.push('scripture_keys LIKE ?');
+    params.push(`%${key}%`);
+  }
+  if (pub) {
+    where.push('pub_symbol = ?');
+    params.push(String(pub));
+  }
+  if (since) {
+    where.push('issue >= ?');
+    params.push(String(since));
+  }
+  where.push('lang = ?');
+  params.push(String(langwritten || 'KO').toUpperCase());
+
+  const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
+  const sql = `SELECT *, (${score}) AS score FROM illustrations
+    WHERE ${where.join(' AND ')}
+    ${terms.length ? `AND (${score}) > 0` : ''}
+    ORDER BY score DESC, issue DESC, page ASC
+    LIMIT ${n}`;
+  const all = terms.length ? [...scoreParams, ...params, ...scoreParams] : params;
+  return db.prepare(sql).all(...all);
+}
+
+const WOL_HOST = 'https://wol.jw.org';
+
+export function renderResults(rows, { query, scripture, total }) {
+  const head = `삽화 색인 검색 — ${[query && `"${query}"`, scripture && `성구 ${scripture}`].filter(Boolean).join(', ')} : ${rows.length}건` +
+    (total != null ? ` (색인 전체 ${total}건)` : '');
+  if (!rows.length) {
+    return `${head}\n\n찾은 그림이 없습니다. 더 넓은 낱말(예: "기도" 대신 "감사")이나 다른 표현으로 다시 찾아 보십시오. 색인 범위 밖이면 WOL 검색이 필요합니다.`;
+  }
+  const out = [head, ''];
+  rows.forEach((r, i) => {
+    out.push(`## ${i + 1}. ${r.caption || r.alt?.slice(0, 60) || '(제목 없음)'}`);
+    out.push(`- 출처: ${[r.pub_label, r.page ? `${r.page}면` : null].filter(Boolean).join(' ')} — 「${r.article_title}」${r.study_week ? ` (${r.study_week} 연구)` : ''}`);
+    if (r.heading) out.push(`- 소제목: ${r.heading}${r.in_box ? ' (네모 상자)' : ''}`);
+    if (r.alt) out.push(`- 그림 설명: ${r.alt}`);
+    if (r.summary) out.push(`- 요약: ${r.summary}`);
+    if (r.keywords) out.push(`- 주제어: ${r.keywords}`);
+    if (r.para_refs) out.push(`- 관련 항: ${r.para_refs}항`);
+    if (r.scriptures) out.push(`- 관련 성구: ${r.scriptures}`);
+    out.push(`- 그림: ${WOL_HOST}${r.img_src}`);
+    out.push(`- 문서: ${r.doc_url}`);
+    out.push('');
+  });
+  out.push('※ 그림 파일은 색인에 없습니다. 위 그림 주소로 열어 확인하십시오. 후보는 제안만 하고, 사용자가 고른 것만 원고에 넣습니다(공통 지침 "삽화 선정").');
+  return out.join('\n');
+}
+
+// ============================================================================
+// 도구
+// ============================================================================
+
+export const illustrationSearchTool = {
+  name: 'illustration_search',
+  description:
+    '주요 출판물 삽화 색인에서 주제어나 성구로 그림 후보를 찾습니다(현재 범위: 최근 1년 「파수대」 연구용). ' +
+    '그림마다 출처(호·면·기사·연구 주간), 그림 설명(alt), 그림 제목, 소제목, 관련 항·성구, 요약·주제어, wol.jw.org 그림 주소를 돌려줍니다. ' +
+    '그림 파일은 저장하지 않으므로 주소로 열어 봅니다. 연설·과제의 "삽화 후보" 표를 채울 때 씁니다 — 후보 제안만 하고, 사용자가 고른 것만 원고에 넣습니다. ' +
+    '색인은 서버에 미리 만들어 둔 것이라 jw.org 에 요청하지 않아 빠릅니다.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '주제어 (여러 낱말은 공백·쉼표로 구분, 예: "감사 기도", "용기, 청소년")' },
+      scripture: { type: 'string', description: '성구로 찾기 — 그 장을 인용한 항에 딸린 그림 (예: "시편 23", "요한복음 3:16")' },
+      pub: { type: 'string', description: '출판물 기호로 좁히기 (예: "w" = 「파수대」)' },
+      since: { type: 'string', description: '이 호 이후만 (YYYY-MM, 예: "2026-01")' },
+      limit: { type: 'number', description: '돌려줄 후보 수 (기본 8, 최대 20)', default: 8 },
+      langwritten: { type: 'string', description: '언어 코드 (기본 "KO")', default: 'KO' },
+    },
+    required: [],
+  },
+};
+
+export const illustrationTools = [illustrationSearchTool];
+
+export async function handleIllustrationTools(request) {
+  const { name, arguments: args = {} } = request.params;
+  if (name !== 'illustration_search') return null;
+  try {
+    if (!args.query && !args.scripture) throw new Error('query(주제어) 또는 scripture(성구) 중 하나는 넣어 주십시오.');
+    const db = openIndex();
+    if (!db) throw new Error(`삽화 색인이 아직 없습니다 (${illustrationsDbPath()}). 서버에서 scripts/build-illustration-index.js 를 먼저 실행해야 합니다.`);
+    try {
+      const rows = searchIllustrations(db, args);
+      const total = db.prepare('SELECT COUNT(*) AS n FROM illustrations').get().n;
+      return { content: [{ type: 'text', text: renderResults(rows, { query: args.query, scripture: args.scripture, total }) }] };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
+  }
+}

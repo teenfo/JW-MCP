@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+/**
+ * 삽화 색인 보강 — 로컬 LLM 으로 그림마다 2문장 요약과 주제어를 만든다.
+ *
+ *   LLMGW_URL=http://127.0.0.1:8603 LLMGW_TOKEN=… node scripts/enrich-illustrations.js [--db …] [--limit 50]
+ *   OLLAMA_URL=http://맥:11434 OLLAMA_MODEL=qwen4:35b-a3b node scripts/enrich-illustrations.js
+ *
+ * - **jw.org 에 요청하지 않는다.** 입력은 색인 DB 에 이미 있는 설명·제목·항 본문뿐이다.
+ * - 요청은 사용자의 로컬 LLM(hosub 공유 게이트웨이 또는 Ollama)에만 간다 — 외부 유료 API 를 쓰지 않는다.
+ * - summary 가 빈 행만 처리한다. 중간에 멈춰도 다시 돌리면 이어서 한다.
+ * - 한 번에 하나씩 보낸다(다른 서비스와 같은 맥을 나눠 쓴다).
+ */
+
+import { openIndex, illustrationsDbPath } from '../src/tools/illustration-index.js';
+
+const args = Object.fromEntries(
+  process.argv.slice(2).reduce((acc, a, i, arr) => (a.startsWith('--') ? [...acc, [a.slice(2), arr[i + 1]]] : acc), []),
+);
+const DB_PATH = args.db || illustrationsDbPath();
+const LIMIT = parseInt(args.limit || '100000', 10);
+
+const SYSTEM =
+  '너는 여호와의 증인 출판물의 삽화를 색인하는 도우미다. 주어진 그림 설명·그림 제목·관련 항만 근거로 삼고, ' +
+  '없는 내용을 지어내지 않는다. 반드시 JSON 하나만 출력한다.';
+
+function prompt(r) {
+  return [
+    `기사: ${r.article_title}`,
+    r.heading ? `소제목: ${r.heading}` : null,
+    r.caption ? `그림 제목: ${r.caption}` : null,
+    r.alt ? `그림 설명: ${r.alt}` : null,
+    r.para_text ? `관련 항: ${r.para_text}` : null,
+    '',
+    '다음 JSON 을 만들어라.',
+    '{"summary": "이 그림이 무엇을 보여 주고 어떤 교훈과 연결되는지 한국어 2문장",',
+    ' "keywords": ["연설에서 이 그림을 찾을 때 쓸 한국어 주제어 6~10개 — 성경 인물·장면·덕목·상황(예: 청소년, 가족 숭배, 병, 박해)"]}',
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+}
+
+async function generate(text) {
+  if (process.env.LLMGW_URL && process.env.LLMGW_TOKEN) {
+    const res = await fetch(`${process.env.LLMGW_URL}/v1/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.LLMGW_TOKEN}` },
+      body: JSON.stringify({ role: process.env.LLMGW_ROLE || 'general', prompt: text, system: SYSTEM, wait: 300 }),
+    });
+    const j = await res.json();
+    if (j.status !== 'ok') throw new Error(`게이트웨이 ${j.status}: ${j.error || ''}`);
+    return { text: j.response, model: `gw:${process.env.LLMGW_ROLE || 'general'}` };
+  }
+  const url = process.env.OLLAMA_URL;
+  const model = process.env.OLLAMA_MODEL;
+  if (!url || !model) throw new Error('LLMGW_URL+LLMGW_TOKEN 또는 OLLAMA_URL+OLLAMA_MODEL 을 지정하십시오.');
+  const res = await fetch(`${url}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      think: false,
+      format: 'json',
+      options: { temperature: 0.2, num_predict: 400 },
+      messages: [
+        { role: 'system', content: SYSTEM },
+        { role: 'user', content: text },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}: ${await res.text()}`);
+  const j = await res.json();
+  return { text: j.message?.content || '', model, tokens: (j.prompt_eval_count || 0) + (j.eval_count || 0) };
+}
+
+function parseJson(text) {
+  const m = String(text).match(/\{[\s\S]*\}/);
+  if (!m) throw new Error(`JSON 없음: ${String(text).slice(0, 120)}`);
+  const j = JSON.parse(m[0]);
+  const summary = String(j.summary || '').trim();
+  const keywords = (Array.isArray(j.keywords) ? j.keywords : String(j.keywords || '').split(','))
+    .map((k) => String(k).trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  if (!summary) throw new Error('summary 비어 있음');
+  return { summary, keywords: keywords.join(', ') };
+}
+
+async function main() {
+  const t0 = Date.now();
+  const db = openIndex(DB_PATH, { readonly: false });
+  const rows = db.prepare('SELECT * FROM illustrations WHERE summary IS NULL ORDER BY id LIMIT ?').all(LIMIT);
+  const update = db.prepare('UPDATE illustrations SET summary = ?, keywords = ?, enriched_model = ? WHERE id = ?');
+  let ok = 0;
+  let failed = 0;
+  let tokens = 0;
+  for (const r of rows) {
+    try {
+      const out = await generate(prompt(r));
+      tokens += out.tokens || 0;
+      const { summary, keywords } = parseJson(out.text);
+      update.run(summary, keywords, out.model, r.id);
+      ok++;
+      if (ok % 10 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
+    } catch (e) {
+      failed++;
+      console.error(`  #${r.id}: ${e.message}`);
+    }
+  }
+  db.close();
+  console.log(`\n완료: 보강 ${ok}건, 실패 ${failed}건, 로컬 LLM 토큰 ${tokens}, ${Math.round((Date.now() - t0) / 1000)}초`);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
