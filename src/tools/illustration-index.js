@@ -31,7 +31,7 @@
 
 import * as cheerio from 'cheerio';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, parseCitation, resolveBook, bookLabel } from './wol-document.js';
@@ -79,13 +79,15 @@ CREATE TABLE IF NOT EXISTS illustrations (
 );
 CREATE INDEX IF NOT EXISTS idx_illus_pub ON illustrations (pub_symbol, issue);
 CREATE TABLE IF NOT EXISTS sources (
-  docid        INTEGER PRIMARY KEY,
+  docid        INTEGER NOT NULL,
+  lang         TEXT NOT NULL DEFAULT 'KO',     -- WOL 문서 번호는 언어판끼리 같다 → 언어별로 따로 센다
   pub_symbol   TEXT,
   pub_label    TEXT,
   issue        TEXT,
   title        TEXT,
   figures      INTEGER,
-  fetched_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  fetched_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (docid, lang)
 );
 `;
 
@@ -229,8 +231,20 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
 export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = {}) {
   const Database = require('better-sqlite3');
   if (readonly && !existsSync(dbPath)) return null;
+  if (!readonly) mkdirSync(path.dirname(dbPath), { recursive: true }); // data/ 는 gitignore 라 새 체크아웃엔 없다
   const db = new Database(dbPath, { readonly, fileMustExist: readonly });
-  if (!readonly) db.exec(SCHEMA);
+  if (!readonly) {
+    // 첫 판 sources 는 lang 없이 docid 만 키였다 — 언어 열을 넣어 옮긴다(기존 행은 KO).
+    const cols = db.prepare("SELECT name FROM pragma_table_info('sources')").all().map((c) => c.name);
+    if (cols.length && !cols.includes('lang')) {
+      db.exec(`ALTER TABLE sources RENAME TO sources_v1;`);
+      db.exec(SCHEMA);
+      db.exec(`INSERT INTO sources (docid, lang, pub_symbol, pub_label, issue, title, figures, fetched_at)
+               SELECT docid, 'KO', pub_symbol, pub_label, issue, title, figures, fetched_at FROM sources_v1;
+               DROP TABLE sources_v1;`);
+    }
+    db.exec(SCHEMA);
+  }
   return db;
 }
 
@@ -270,6 +284,7 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
   const where = [];
   const params = [];
   let score = '0';
+  let matched = '0';
 
   if (terms.length) {
     const parts = [];
@@ -281,6 +296,19 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
       }
     }
     score = parts.join(' + ');
+  }
+  // 여러 낱말 검색은 "맞은 낱말 수"가 먼저다 — "병 인내" 에서 "근위병"(병만 맞음)이
+  // 두 낱말이 다 맞는 그림보다 앞서던 것을 막는다(2026-12-06 품질 측정).
+  const matchedParams = [];
+  if (terms.length > 1) {
+    matched = terms
+      .map((t) => {
+        const like = `%${t.replace(/[%_]/g, '')}%`;
+        const cols = FIELD_WEIGHTS.map(([col]) => `${col} LIKE ?`);
+        for (let i = 0; i < cols.length; i++) matchedParams.push(like);
+        return `(CASE WHEN ${cols.join(' OR ')} THEN 1 ELSE 0 END)`;
+      })
+      .join(' + ');
   }
   // score 자리의 ? 들이 WHERE 의 ? 보다 먼저 온다.
   const scoreParams = params.splice(0);
@@ -303,12 +331,12 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
   params.push(String(langwritten || 'KO').toUpperCase());
 
   const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
-  const sql = `SELECT *, (${score}) AS score FROM illustrations
+  const sql = `SELECT *, (${score}) AS score, (${matched}) AS matched FROM illustrations
     WHERE ${where.join(' AND ')}
     ${terms.length ? `AND (${score}) > 0` : ''}
-    ORDER BY score DESC, issue DESC, page ASC
+    ORDER BY matched DESC, score DESC, issue DESC, page ASC
     LIMIT ${n}`;
-  const all = terms.length ? [...scoreParams, ...params, ...scoreParams] : params;
+  const all = terms.length ? [...scoreParams, ...matchedParams, ...params, ...scoreParams] : params;
   return db.prepare(sql).all(...all);
 }
 
@@ -382,4 +410,18 @@ export async function handleIllustrationTools(request) {
   } catch (error) {
     return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
   }
+}
+
+// ============================================================================
+// 로컬 LLM 출력 점검
+// ============================================================================
+
+/**
+ * 한국어 요약·주제어에 한자·가나·영어 낱말이 섞였는가 — 로컬 모델(qwen)이 가끔 "항해",
+ * "도덕적 bend" 처럼 섞는다(2026-12-06 품질 측정). 성경 책 약칭·JW 같은 짧은 대문자 약어는 허용.
+ */
+export function hasForeignScript(text) {
+  const s = String(text || '');
+  if (/[぀-ヿ一-鿿豈-﫿]/.test(s)) return true;
+  return /\b[a-z]{3,}\b/.test(s);
 }

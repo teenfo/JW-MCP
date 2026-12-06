@@ -88,8 +88,9 @@ function issueFromWeek(week) {
 async function main() {
   const t0 = Date.now();
   const db = openIndex(DB_PATH, { readonly: false });
-  const known = new Set(db.prepare('SELECT docid FROM sources').all().map((r) => r.docid));
-  const knownToc = new Set(db.prepare("SELECT docid FROM sources WHERE title = '#toc'").all().map((r) => r.docid));
+  // 문서 번호는 언어판끼리 같으므로 받은 목록은 언어별로 본다.
+  const known = new Set(db.prepare('SELECT docid FROM sources WHERE lang = ?').all(lang.code).map((r) => r.docid));
+  const knownToc = new Set(db.prepare("SELECT docid FROM sources WHERE title = '#toc' AND lang = ?").all(lang.code).map((r) => r.docid));
 
   // 1. 주마다 차례 docid
   const tocs = new Set();
@@ -108,8 +109,9 @@ async function main() {
      heading, in_box, alt, caption, para_refs, para_text, scriptures, scripture_keys, width, height)
     VALUES (@img_src, @img_small_src, @lang, @pub_symbol, @pub_label, @issue, @docid, @doc_url, @article_title, @study_week, @page,
      @heading, @in_box, @alt, @caption, @para_refs, @para_text, @scriptures, @scripture_keys, @width, @height)`);
-  const insertSource = db.prepare(`INSERT OR REPLACE INTO sources (docid, pub_symbol, pub_label, issue, title, figures)
-    VALUES (?, ?, ?, ?, ?, ?)`);
+  const insertSourceStmt = db.prepare(`INSERT OR REPLACE INTO sources (docid, lang, pub_symbol, pub_label, issue, title, figures)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const insertSource = { run: (docid, ...rest) => insertSourceStmt.run(docid, lang.code, ...rest) };
 
   let docs = 0;
   let figs = 0;
@@ -124,9 +126,17 @@ async function main() {
       const url = `${wolBase(lang)}/tc/${lang.rsconf}/${lang.lib}/${tocId}/${e.i}`;
       try {
         const html = await load(url);
-        if (!html) continue;
+        // 아직 공개 전(404)이거나 문서 번호를 못 읽었으면 그 호를 "완료"로 적지 않는다 — 다음 실행 때 다시 본다.
+        if (!html) {
+          complete = false;
+          continue;
+        }
         const parsed = parseFigures(html, { langCode: lang.code });
-        if (!parsed.docid || known.has(parsed.docid)) continue;
+        if (!parsed.docid) {
+          complete = false;
+          continue;
+        }
+        if (known.has(parsed.docid)) continue;
         const tx = db.transaction(() => {
           for (const f of parsed.figures) {
             insert.run({

@@ -12,6 +12,10 @@ export const captionsTool = {
         type: 'string',
         description: 'The JW.org video ID or a JW.org URL containing the video ID. If a URL is provided, the video ID will be automatically extracted.',
       },
+      langwritten: {
+        type: 'string',
+        description: 'Subtitle language code (e.g. "KO", "E"). Defaults to the URL\'s wtlocale, otherwise "E".',
+      },
     },
     required: ['video_id'],
   },
@@ -57,13 +61,24 @@ function extractVideoId(input) {
 }
 
 // Tool implementation
-export async function getCaptionsImplementation(video_id) {
+/** URL 의 wtlocale (예: video_search 결과의 https://www.jw.org/finder?wtlocale=KO&lank=…) */
+function localeFromUrl(input) {
+  if (!String(input).includes('http')) return null;
+  try {
+    return new URL(input).searchParams.get('wtlocale');
+  } catch {
+    return null;
+  }
+}
+
+export async function getCaptionsImplementation(video_id, langwritten) {
   try {
     // Extract video ID from URL if needed
     const extractedVideoId = extractVideoId(video_id);
+    const lang = String(langwritten || localeFromUrl(video_id) || 'E').replace(/[^A-Za-z]/g, '').toUpperCase() || 'E';
     
     // Step 1: Get JSON data for JW video
-    const mediaUrl = `https://b.jw-cdn.org/apis/mediator/v1/media-items/E/${extractedVideoId}?clientType=www`;
+    const mediaUrl = `https://b.jw-cdn.org/apis/mediator/v1/media-items/${lang}/${extractedVideoId}?clientType=www`;
     const mediaResponse = await fetch(mediaUrl);
     
     if (!mediaResponse.ok) {
@@ -158,8 +173,8 @@ export async function getCaptionsImplementation(video_id) {
 // Tool handler
 export async function handleCaptionsTool(request) {
   if (request.params.name === 'get_jw_captions') {
-    const { video_id } = request.params.arguments;
-    return await getCaptionsImplementation(video_id);
+    const { video_id, langwritten } = request.params.arguments;
+    return await getCaptionsImplementation(video_id, langwritten);
   }
   return null;
 }
