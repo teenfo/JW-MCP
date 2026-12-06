@@ -1,0 +1,257 @@
+/**
+ * 동영상 자막 색인 — video_search 도구와 자막 파서·스키마.
+ *
+ * 삽화 색인(illustration-index.js)과 같은 구조다.
+ *
+ * - **동영상 파일은 저장하지 않는다.** jw.org 미디에이터 API 의 동영상 정보(제목·게시일·길이·분류)와
+ *   자막(WebVTT) 글만 저장한다.
+ * - 긴 동영상(월간 JW 방송 1시간)은 자막을 **구간**(약 2500자)으로 나눠, 구간마다 시작 시각·요약·
+ *   주제어·성구·경험담 여부를 단다. 그래서 "몇 분 몇 초부터 이 경험담" 처럼 찾을 수 있다.
+ * - 요약·주제어·성구·경험담 여부는 수집 뒤 로컬 LLM 이 채운다(scripts/enrich-videos.js).
+ * - 도구는 서버 디스크의 SQLite 만 읽는다(`data/videos.db`, `JW_VIDEOS_DB`). 외부 요청 없음.
+ */
+
+import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { splitTerms } from './illustration-index.js';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export function videosDbPath() {
+  return process.env.JW_VIDEOS_DB || path.join(ROOT, 'data', 'videos.db');
+}
+
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS videos (
+  id              INTEGER PRIMARY KEY,
+  lank            TEXT NOT NULL,           -- 언어 무관 키 pub-jwb-143_1_VIDEO
+  lang            TEXT NOT NULL DEFAULT 'KO',
+  natural_key     TEXT,                    -- pub-jwb-143_KO_1_VIDEO
+  title           TEXT NOT NULL,
+  source          TEXT NOT NULL,           -- monthly | lff | mwb | 그 밖의 분류 키
+  source_label    TEXT,                    -- 월간 JW 방송 / 「행복한 삶」 동영상 / 집회 교재 2026년 1월 5-11일
+  category        TEXT,                    -- 미디에이터 primaryCategory
+  first_published TEXT,                    -- YYYY-MM-DD
+  duration        INTEGER,                 -- 초
+  subtitles_url   TEXT,
+  url             TEXT NOT NULL,           -- https://www.jw.org/finder?wtlocale=KO&lank=…
+  segments        INTEGER,
+  collected_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (lank, lang)
+);
+CREATE TABLE IF NOT EXISTS video_segments (
+  id             INTEGER PRIMARY KEY,
+  video_id       INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  seq            INTEGER NOT NULL,
+  start_sec      INTEGER NOT NULL,
+  end_sec        INTEGER NOT NULL,
+  text           TEXT NOT NULL,            -- 자막 글(구간)
+  summary        TEXT,                     -- 로컬 LLM: 3줄 요약
+  keywords       TEXT,                     -- 로컬 LLM: 주제어
+  scriptures     TEXT,                     -- 로컬 LLM: 등장 성구
+  is_experience  INTEGER,                  -- 로컬 LLM: 경험담·인터뷰면 1
+  enriched_model TEXT,
+  UNIQUE (video_id, seq)
+);
+CREATE TABLE IF NOT EXISTS video_refs (       -- 집회 교재 등 어느 주에 쓰였나
+  lank   TEXT NOT NULL,
+  ref    TEXT NOT NULL,                       -- 집회 교재 2026년 1월 5-11일
+  docid  INTEGER,
+  PRIMARY KEY (lank, ref)
+);
+`;
+
+// ============================================================================
+// 자막
+// ============================================================================
+
+function toSec(ts) {
+  const m = String(ts).match(/(?:(\d+):)?(\d+):(\d+)(?:[.,](\d+))?/);
+  if (!m) return 0;
+  return (parseInt(m[1] || '0', 10) * 3600) + parseInt(m[2], 10) * 60 + parseInt(m[3], 10);
+}
+
+/** WebVTT → [{ start, end, text }] */
+export function parseVtt(vtt) {
+  const cues = [];
+  for (const block of String(vtt || '').replace(/\r/g, '').split(/\n\n+/)) {
+    const lines = block.split('\n');
+    const i = lines.findIndex((l) => l.includes('-->'));
+    if (i < 0) continue;
+    const [a, b] = lines[i].split('-->');
+    const text = lines
+      .slice(i + 1)
+      .join(' ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text) cues.push({ start: toSec(a), end: toSec(b), text });
+  }
+  return cues;
+}
+
+/** 자막 구간 나누기 — 약 maxChars 자마다, 문장 끝(. ? !)에서 끊는다. */
+export function chunkCues(cues, maxChars = 2500) {
+  const out = [];
+  let cur = null;
+  for (const c of cues) {
+    if (!cur) cur = { start: c.start, end: c.end, parts: [], len: 0 };
+    cur.parts.push(c.text);
+    cur.len += c.text.length + 1;
+    cur.end = c.end;
+    if (cur.len >= maxChars && /[.?!”"’]$/.test(c.text)) {
+      out.push(cur);
+      cur = null;
+    } else if (cur.len >= maxChars * 1.4) {
+      out.push(cur);
+      cur = null;
+    }
+  }
+  if (cur) {
+    // 너무 짧은 꼬리는 앞 구간에 붙인다.
+    if (out.length && cur.len < maxChars * 0.3) {
+      const last = out[out.length - 1];
+      last.parts.push(...cur.parts);
+      last.end = cur.end;
+    } else out.push(cur);
+  }
+  return out.map((c, seq) => ({ seq, start_sec: c.start, end_sec: c.end, text: c.parts.join(' ') }));
+}
+
+export function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+// ============================================================================
+// DB·검색
+// ============================================================================
+
+export function openVideoIndex(dbPath = videosDbPath(), { readonly = true } = {}) {
+  const Database = require('better-sqlite3');
+  if (readonly && !existsSync(dbPath)) return null;
+  const db = new Database(dbPath, { readonly, fileMustExist: readonly });
+  if (!readonly) {
+    db.pragma('foreign_keys = ON');
+    db.exec(SCHEMA);
+  }
+  return db;
+}
+
+const FIELD_WEIGHTS = [
+  ['s.keywords', 5],
+  ['v.title', 4],
+  ['s.summary', 3],
+  ['s.scriptures', 3],
+  ['s.text', 1],
+];
+
+/**
+ * 구간 단위로 찾고, 같은 동영상은 가장 잘 맞는 구간 하나로 묶는다.
+ * experience_only: 경험담·인터뷰 구간만.
+ */
+export function searchVideos(db, { query, source, since, experience_only, limit = 8, langwritten = 'KO' } = {}) {
+  const terms = splitTerms(query);
+  if (!terms.length) throw new Error('query(주제어)를 넣어 주십시오.');
+  const parts = [];
+  const scoreParams = [];
+  for (const t of terms) {
+    const like = `%${t.replace(/[%_]/g, '')}%`;
+    for (const [col, w] of FIELD_WEIGHTS) {
+      parts.push(`(CASE WHEN ${col} LIKE ? THEN ${w} ELSE 0 END)`);
+      scoreParams.push(like);
+    }
+  }
+  const score = parts.join(' + ');
+  const where = ['v.lang = ?'];
+  const params = [String(langwritten || 'KO').toUpperCase()];
+  if (source) {
+    where.push('v.source = ?');
+    params.push(String(source));
+  }
+  if (since) {
+    where.push('v.first_published >= ?');
+    params.push(String(since));
+  }
+  if (experience_only) where.push('s.is_experience = 1');
+
+  const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
+  const sql = `
+    WITH hits AS (
+      SELECT v.*, s.seq, s.start_sec, s.end_sec, s.summary, s.keywords, s.scriptures, s.is_experience,
+             substr(s.text, 1, 300) AS excerpt, (${score}) AS score
+      FROM video_segments s JOIN videos v ON v.id = s.video_id
+      WHERE ${where.join(' AND ')}
+    ),
+    ranked AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY score DESC, seq) AS rn FROM hits WHERE score > 0
+    )
+    SELECT * FROM ranked WHERE rn = 1 ORDER BY score DESC, first_published DESC LIMIT ${n}`;
+  return db.prepare(sql).all(...scoreParams, ...params);
+}
+
+export function renderVideoResults(rows, { query, total }) {
+  const head = `동영상 자막 색인 검색 — "${query}" : ${rows.length}건${total != null ? ` (색인 동영상 ${total}개)` : ''}`;
+  if (!rows.length) return `${head}\n\n찾은 동영상이 없습니다. 다른 낱말로 다시 찾아 보십시오.`;
+  const out = [head, ''];
+  rows.forEach((r, i) => {
+    const t = r.segments > 1 ? ` — ${fmtTime(r.start_sec)}~${fmtTime(r.end_sec)} 구간` : '';
+    out.push(`## ${i + 1}. ${r.title}${t}`);
+    out.push(`- 출처: ${r.source_label || r.source}${r.first_published ? ` · 게시 ${r.first_published}` : ''}${r.duration ? ` · 길이 ${fmtTime(r.duration)}` : ''}`);
+    if (r.is_experience) out.push('- 경험담·인터뷰 있음');
+    if (r.summary) out.push(`- 요약: ${r.summary}`);
+    if (r.keywords) out.push(`- 주제어: ${r.keywords}`);
+    if (r.scriptures) out.push(`- 성구: ${r.scriptures}`);
+    if (!r.summary) out.push(`- 자막 일부: ${r.excerpt}…`);
+    out.push(`- 동영상: ${r.url}`);
+    out.push('');
+  });
+  out.push('※ 자막 전문은 get_jw_captions 로 받을 수 있습니다. 후보는 제안만 하고, 사용자가 고른 것만 원고에 넣습니다(공통 지침 "삽화 선정").');
+  return out.join('\n');
+}
+
+export const videoSearchTool = {
+  name: 'video_search',
+  description:
+    'jw.org 동영상 자막 색인에서 주제어로 동영상 후보를 찾습니다(현재 범위: 최근 3년 월간 JW 방송, 집회 교재 동영상, 「행복한 삶」 책 동영상). ' +
+    '긴 동영상은 구간별로 색인되어 있어 맞는 구간의 시작 시각을 함께 돌려줍니다. 결과마다 출처·게시일·길이, 요약, 주제어, 성구, 경험담 여부, jw.org 동영상 주소가 붙습니다. ' +
+    '연설의 예화·경험담 후보를 찾을 때 씁니다 — 후보 제안만 하고 사용자가 고른 것만 원고에 넣습니다. jw.org 에 요청하지 않아 빠릅니다.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '주제어 (여러 낱말은 공백·쉼표로 구분, 예: "감사 경험담", "병 인내")' },
+      source: { type: 'string', enum: ['monthly', 'mwb', 'lff'], description: '출처로 좁히기: monthly(월간 JW 방송), mwb(집회 교재 동영상), lff(「행복한 삶」 책 동영상)' },
+      experience_only: { type: 'boolean', description: '경험담·인터뷰 구간만 (기본 false)', default: false },
+      since: { type: 'string', description: '이 날짜 이후 게시분만 (YYYY-MM-DD 또는 YYYY-MM)' },
+      limit: { type: 'number', description: '돌려줄 후보 수 (기본 8, 최대 20)', default: 8 },
+      langwritten: { type: 'string', description: '언어 코드 (기본 "KO")', default: 'KO' },
+    },
+    required: ['query'],
+  },
+};
+
+export const videoTools = [videoSearchTool];
+
+export async function handleVideoTools(request) {
+  const { name, arguments: args = {} } = request.params;
+  if (name !== 'video_search') return null;
+  try {
+    const db = openVideoIndex();
+    if (!db) throw new Error(`동영상 색인이 아직 없습니다 (${videosDbPath()}). 서버에서 scripts/build-video-index.js 를 먼저 실행해야 합니다.`);
+    try {
+      const rows = searchVideos(db, args);
+      const total = db.prepare('SELECT COUNT(*) AS n FROM videos').get().n;
+      return { content: [{ type: 'text', text: renderVideoResults(rows, { query: args.query, total }) }] };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
+  }
+}

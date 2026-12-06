@@ -44,11 +44,11 @@ async function generate(text) {
     const res = await fetch(`${process.env.LLMGW_URL}/v1/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.LLMGW_TOKEN}` },
-      body: JSON.stringify({ role: process.env.LLMGW_ROLE || 'general', prompt: text, system: SYSTEM, wait: 300 }),
+      body: JSON.stringify({ role: process.env.LLMGW_ROLE || 'jw_index', prompt: text, system: SYSTEM, wait: 300 }),
     });
     const j = await res.json();
     if (j.status !== 'ok') throw new Error(`게이트웨이 ${j.status}: ${j.error || ''}`);
-    return { text: j.response, model: `gw:${process.env.LLMGW_ROLE || 'general'}` };
+    return { text: j.response, model: `gw:${process.env.LLMGW_ROLE || 'jw_index'}` };
   }
   const url = process.env.OLLAMA_URL;
   const model = process.env.OLLAMA_MODEL;
