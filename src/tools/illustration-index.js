@@ -180,7 +180,7 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
   let lastPara = null;
   const figures = [];
   // 소제목 단락: 첫 소제목 앞(도입)이 0번. 항 → 단락 번호.
-  const sections = [{ heading: null, paras: [] }];
+  const sections = [{ heading: null, paras: [], free: [] }];
   const paraSection = new Map();
 
   article.find('span.pageNum, h2, h3, p, figure').each((_, node) => {
@@ -195,7 +195,7 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
         const h = clean($n.text());
         if (h) {
           heading = h;
-          sections.push({ heading: h, paras: [] });
+          sections.push({ heading: h, paras: [], free: [] });
         }
       }
       return;
@@ -208,6 +208,10 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
           paraSection.set(lastPara, sections.length - 1);
           sections[sections.length - 1].paras.push(lastPara);
         }
+      } else if (!pnum && !$n.closest('.boxSupplement, figure, header').length) {
+        // 번호 없는 본문(체험기·역사 기사·「알고 계십니까?」) — 번호 항이 없는 단락에서 대신 쓴다.
+        const t = clean($n.text());
+        if (t) sections[sections.length - 1].free.push(t);
       }
       return;
     }
@@ -257,13 +261,16 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
   // 소제목 단락 전문을 채운다.
   const SECTION_MAX = 6000;
   for (const f of figures) {
-    const secs = f._sec.map((i) => sections[i]).filter((sec) => sec.paras.length);
+    const secs = f._sec.map((i) => sections[i]).filter((sec) => sec.paras.length || sec.free.length);
     const parts = secs.map((sec) =>
-      [`[${sec.heading || '도입'}]`, ...sec.paras.map((n) => `${n}. ${paragraphs.get(n)?.text || ''}`)].join('\n'),
+      [
+        `[${sec.heading || '도입'}]`,
+        ...(sec.paras.length ? sec.paras.map((n) => `${n}. ${paragraphs.get(n)?.text || ''}`) : sec.free),
+      ].join('\n'),
     );
     if (f._box) parts.unshift(`[네모 상자] ${f._box}`);
     f.section_heading = secs.length ? secs.map((sec) => sec.heading || '도입').join(' / ') : null;
-    f.section_paras = secs.length ? paraRange(secs.flatMap((sec) => sec.paras)) : null;
+    f.section_paras = secs.some((sec) => sec.paras.length) ? paraRange(secs.flatMap((sec) => sec.paras)) : null;
     f.section_text = parts.length ? parts.join('\n\n').slice(0, SECTION_MAX) : null;
     delete f._sec;
     delete f._box;

@@ -100,6 +100,19 @@ test('항 참조가 두 단락에 걸치면 두 단락을, 소제목 바로 밑 
   assert.doesNotMatch(y.section_text, /넷/);
 });
 
+test('번호 항이 없는 기사(체험기)는 단락의 번호 없는 본문을 모은다', () => {
+  const html = `<article class="docId-2 pub-w"><header><p class="byline">글쓴이</p><h1>체험기</h1></header>
+<div class="bodyTxt"><p>어린 시절 이야기.</p>
+<h2>어려운 때가 오다</h2><p>금지령이 내려졌습니다.</p>
+<div class="south_center"><figure><img src="/ko/wol/mp/x/9" alt="순회"><figcaption><p>1990년대 순회 활동</p></figcaption></figure></div>
+<p>주말마다 방문했습니다.</p>
+<h2>기쁨</h2><p>다른 단락.</p></div></article>`;
+  const [f] = parseFigures(html).figures;
+  assert.equal(f.section_heading, '어려운 때가 오다');
+  assert.equal(f.section_paras, null);
+  assert.equal(f.section_text, '[어려운 때가 오다]\n금지령이 내려졌습니다.\n주말마다 방문했습니다.');
+});
+
 test('옛 DB 에 소제목 단락 열을 붙인다', async () => {
   const { openIndex } = await import('../src/tools/illustration-index.js');
   const { mkdtempSync } = await import('node:fs');
