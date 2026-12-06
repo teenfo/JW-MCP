@@ -20,6 +20,13 @@ import {
 import { lessonTools, handleLessonTools } from './lesson-tools.js';
 import { wolDocumentTools, handleWolDocumentTools } from './wol-document.js';
 import { guidebookTools, handleGuidebookTools } from './guidebook-tools.js';
+import {
+  guideTools,
+  handleGuideTools,
+  guideUpdateTool,
+  handleGuideUpdate,
+  adminOnlyToolNames,
+} from './guide-tools.js';
 
 /** MCP tools/list 에 노출되는 전체 도구 정의. */
 export const allTools = [
@@ -33,6 +40,9 @@ export const allTools = [
   ...lessonTools,
   ...wolDocumentTools,
   ...guidebookTools,
+  // 개인 정리 지침(guide_*) — jw.org 를 부르지 않고 서버 디스크의 md 만 읽는다.
+  ...guideTools,
+  guideUpdateTool, // 관리자 전용 — toolsFor() 가 일반 계정에는 숨긴다
 ];
 
 /** 각 핸들러는 자기 도구가 아니면 null 을 반환한다(상류 규약). */
@@ -44,10 +54,21 @@ const toolHandlers = [
   handleLessonTools,
   handleWolDocumentTools,
   handleGuidebookTools,
+  handleGuideTools,
+  handleGuideUpdate,
 ];
 
 /** 도구 이름 → 존재 여부. 인증 계층이 미지의 도구를 빠르게 거르는 데 쓴다. */
 export const toolNames = new Set(allTools.map((t) => t.name));
+
+/**
+ * 이 호출자에게 보일 도구 목록. 관리자 전용 도구(guide_update)는 role=admin 이거나
+ * 로컬(stdio) 일 때만 보인다. 숨기는 것은 편의일 뿐이고, 실제 차단은 핸들러가 한다.
+ */
+export function toolsFor(ctx = {}) {
+  const isAdmin = ctx.local === true || ctx.principal?.role === 'admin';
+  return isAdmin ? allTools : allTools.filter((t) => !adminOnlyToolNames.has(t.name));
+}
 
 /**
  * 도구 호출을 라우팅한다. 어떤 핸들러도 받지 않으면 isError 응답.
@@ -55,10 +76,12 @@ export const toolNames = new Set(allTools.map((t) => t.name));
  * jw.org(wol.jw.org)는 10~15초까지 걸리는 일이 흔하고, 응답이 아예 돌아오지 않으면
  * MCP 요청이 무한정 매달린다. 상류에는 타임아웃이 없어 여기서 상한을 씌운다.
  */
-export async function callTool(request, { timeoutMs = 20000 } = {}) {
+export async function callTool(request, { timeoutMs = 20000, principal = null, local = false } = {}) {
+  // ctx: 호출자 정보. 쓰기 도구(guide_update)만 본다 — 나머지 핸들러는 두 번째 인자를 무시한다.
+  const ctx = { principal, local };
   const run = (async () => {
     for (const handler of toolHandlers) {
-      const result = await handler(request);
+      const result = await handler(request, ctx);
       if (result !== null && result !== undefined) return result;
     }
     return {

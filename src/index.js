@@ -14,18 +14,19 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-import { allTools, callTool } from './tools/registry.js';
+import { allTools, callTool, toolsFor } from './tools/registry.js';
 
 const server = new Server(
   { name: 'jw-mcp', version: '2.0.0' },
   { capabilities: { tools: {} } },
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: allTools }));
+// stdio 는 로컬 단일 사용자 — 관리자 전용 도구(guide_update)까지 쓸 수 있다.
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolsFor({ local: true }) }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
-    return await callTool(request);
+    return await callTool(request, { local: true });
   } catch (err) {
     return {
       content: [{ type: 'text', text: `오류: ${err?.message || err}` }],

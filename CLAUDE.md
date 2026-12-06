@@ -23,6 +23,7 @@ src/
 │   ├── safe-fetch.js     ★ 모든 외부 요청의 유일한 관문 (허용 호스트·UA)
 │   ├── wol-document.js   ★ 범용 출판물 목차·문서 도구 (새 서적은 여기로)
 │   ├── guidebook-tools.js  「성경 안내서」(gwt) — wol-document 위의 얇은 층
+│   ├── guide-tools.js    개인 정리 지침(guide_*) — 디스크 md 읽기 전용, 외부 요청 없음
 │   ├── captions-tool.js
 │   └── rtf-parser.js     rtf-utils.js
 ├── auth/
@@ -45,6 +46,18 @@ src/
 - User-Agent 는 safeFetch 가 정직한 값으로 고정한다. **브라우저로 위장하지 말 것** —
   wol.jw.org 는 node 의 위장 UA 에 본문 없는 202 를 준다(2026-11-06, 성구 도구가 이 때문에
   "절을 찾지 못했습니다"로 조용히 실패했다). safeFetch 는 jw.org 의 빈 202 를 오류로 바꾼다.
+
+## 개인 정리 지침 도구 (guide_*)
+
+`guide_list` · `guide_common` · `guide_assignment` · `guide_talk` 는 jw.org 자료가 **아니다.**
+연설·과제 원고를 쓰는 형식·스타일 기준(사용자가 직접 정리한 md)을 서버 디스크에서 읽어 준다.
+
+- 지침 파일은 **저장소에 커밋하지 않는다**(공개 저장소). 기본 위치 `data/guides/`(gitignore),
+  `JW_GUIDES_DIR` 로 변경. 형식은 `docs/GUIDES.md`.
+- 매 호출 디스크를 다시 읽는다 — 파일만 고치면 재배포 없이 반영된다.
+- 모든 응답 맨 앞에 "개인 정리 지침 — jw.org 원문이 아닙니다" 머리말을 붙인다. 원문 도구와
+  섞이지 않게 하는 장치이므로 빼지 말 것.
+- 이 도구에 네트워크 요청을 넣지 말 것. 성구·교재는 원문 도구의 몫이다.
 
 ## 새 서적이 나왔을 때
 

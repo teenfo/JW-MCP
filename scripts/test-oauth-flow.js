@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { allTools } from '../src/tools/registry.js';
 
 const PORT = Number(process.env.TEST_PORT || 8699);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -320,7 +321,9 @@ try {
   const list = await rpc(live.access_token, 'tools/list');
   check('tools/list 가 200 이다', list.status === 200, `상태: ${list.status}`);
   const toolNames = (list.body?.result?.tools || []).map((t) => t.name);
-  check('도구 11종을 모두 노출한다', toolNames.length === 11, `실제: ${toolNames.length}종 — ${toolNames.join(', ')}`);
+  // 최초 가입자는 관리자라 관리자 전용 도구(guide_update)까지 전부 보인다.
+  check(`도구 ${allTools.length}종을 모두 노출한다 (관리자)`, toolNames.length === allTools.length, `실제: ${toolNames.length}종 — ${toolNames.join(', ')}`);
+  check('관리자에게 guide_update 가 보인다', toolNames.includes('guide_update'));
   check(
     'lesson 도구가 HTTP 서버에도 있다 (상류 누락 회귀)',
     toolNames.includes('get_lesson_content') && toolNames.includes('get_lesson_list'),
