@@ -46,7 +46,8 @@ export function sceneSentence(r) {
     // 생애 기사·체험기의 인물 사진은 설명이 이름뿐인 경우가 많다.
     kind = '사진';
   }
-  alt = alt.replace(/[.\s]+$/, '').trim();
+  // "…하는 모습. …하는 모습" 처럼 서술어 없는 조각이 여럿이면 쉼표로 잇는다(삽화 모음).
+  alt = alt.replace(/[.\s]+$/, '').replace(/\.\s+/g, ', ').trim();
   if (!alt) return null;
   return `${alt}${josa(alt, '이', '가')} 나오는 ${kind}입니다.`;
 }
