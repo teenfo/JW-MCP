@@ -1,0 +1,13 @@
+# /etc/systemd/system/jw-index-monthly.timer
+[Unit]
+Description=jw-mcp 색인 월간 갱신 (매월 2일 04:00 KST)
+
+[Timer]
+OnCalendar=*-*-02 04:00:00 Asia/Seoul
+# 서버가 꺼져 있어 놓쳤으면 켜질 때 한 번 돈다.
+Persistent=true
+RandomizedDelaySec=10min
+Unit=jw-index-monthly.service
+
+[Install]
+WantedBy=timers.target
