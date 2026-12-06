@@ -195,3 +195,32 @@ test('replacePart 는 같은 수준 다음 제목 전까지만 바꾼다', () =>
   const out = replacePart('## 가\n1\n### 가-1\n2\n## 나\n3', '가', '## 가\nX');
   assert.equal(out, '## 가\nX\n\n## 나\n3');
 });
+
+test('코드 울타리 안의 ## 는 절로 보지 않는다 (replace_part·extract)', () => {
+  const body = '## 템플릿\n```\n## 서론\n예시\n```\n\n## 서론\n진짜\n\n## 결론\n끝';
+  assert.equal(replacePart(body, '서론', '## 서론\n새것'), '## 템플릿\n```\n## 서론\n예시\n```\n\n## 서론\n새것\n\n## 결론\n끝');
+  assert.equal(extractPart(body, '서론'), '## 서론\n진짜');
+});
+
+test('여러 절에 걸리는 part 는 쓰기에서 거부, 정확한 제목은 우선', () => {
+  const body = '## 서론 점검표\nA\n\n## 서론\nB';
+  assert.equal(replacePart(body, '서론', '## 서론\nX'), '## 서론 점검표\nA\n\n## 서론\nX\n');
+  assert.throws(() => replacePart('## 서론 하나\n1\n## 서론 둘\n2', '서론', '## x'), /여럿/);
+});
+
+test('append+part 는 그 절 하나 끝에 붙인다', async () => {
+  await upd({ category: 'common', action: 'create', id: 'amb', content: '## 서론 점검표\nA\n\n## 서론\nB', reason: 'r' }, admin);
+  const r = await upd({ category: 'common', action: 'append', name: 'amb', part: '서론', content: 'C', reason: 'r' }, admin);
+  assert.notEqual(r.isError, true, r.content[0].text);
+  const t = readFileSync(join(dir, 'common', 'amb.md'), 'utf8');
+  assert.match(t, /## 서론 점검표\nA\n\n## 서론\nB\nC/);
+  assert.equal((t.match(/서론 점검표/g) || []).length, 1);
+});
+
+test('같은 밀리초 연속 갱신도 백업이 겹치지 않는다', async () => {
+  const before = readdirSync(join(dir, '.history', 'common')).filter((f) => f.startsWith('amb.')).length;
+  await Promise.all([1, 2, 3].map((i) =>
+    upd({ category: 'common', action: 'append', name: 'amb', content: `n${i}`, reason: 'r' }, admin)));
+  const after = readdirSync(join(dir, '.history', 'common')).filter((f) => f.startsWith('amb.')).length;
+  assert.equal(after - before, 3);
+});

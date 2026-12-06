@@ -116,31 +116,66 @@ export function findGuide(guides, query) {
   return partial.length === 1 ? partial[0] : null;
 }
 
-/** `## ` 제목으로 나눠, 제목에 part 가 들어간 절들만 남긴다. */
+/**
+ * body 의 ##/### 절 목록. 코드 울타리(``` / ~~~) 안의 "## …" 는 예시 템플릿이지 절이 아니므로 건너뛴다.
+ * end 는 같은 수준 이하의 다음 제목(또는 # 제목) 줄 번호 — 즉 ## 절은 그 아래 ### 들을 포함한다.
+ */
+export function findSections(body) {
+  const lines = body.split(/\r?\n/);
+  const heads = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const f = lines[i].match(/^\s*(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1][0];
+      else if (f[1][0] === fence) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const h = lines[i].match(/^(#{1,3})\s+(.+)$/);
+    if (h) heads.push({ level: h[1].length, title: h[2].trim(), start: i });
+  }
+  const sections = [];
+  for (let k = 0; k < heads.length; k++) {
+    if (heads[k].level < 2) continue;
+    let end = lines.length;
+    for (let m = k + 1; m < heads.length; m++) {
+      if (heads[m].level <= heads[k].level) {
+        end = heads[m].start;
+        break;
+      }
+    }
+    sections.push({ ...heads[k], end });
+  }
+  return { lines, sections };
+}
+
+/**
+ * part 에 맞는 절 **하나**를 고른다. 제목이 정확히 같으면 그것, 아니면 부분 일치가 하나일 때만.
+ * 여러 개면 { ambiguous: [...] } — 쓰기 동작은 이때 거부한다(엉뚱한 절을 고치지 않게).
+ */
+export function resolveSection(body, part) {
+  const q = normalizeKey(part);
+  const { lines, sections } = findSections(body);
+  if (!q) return { lines, section: null, ambiguous: [] };
+  const exact = sections.filter((s) => normalizeKey(s.title) === q);
+  if (exact.length === 1) return { lines, section: exact[0], ambiguous: [] };
+  const partial = exact.length > 1 ? exact : sections.filter((s) => normalizeKey(s.title).includes(q));
+  if (partial.length === 1) return { lines, section: partial[0], ambiguous: [] };
+  return { lines, section: null, ambiguous: partial.map((s) => s.title) };
+}
+
+/** 읽기용: 제목에 part 가 들어간 절들(겹치지 않게)을 모두 돌려준다. 코드 울타리 안 제목은 무시. */
 export function extractPart(body, part) {
   const q = normalizeKey(part);
   if (!q) return body;
-  const lines = body.split(/\r?\n/);
-  const chunks = [];
-  let cur = null;
-  for (const line of lines) {
-    const h = line.match(/^(#{2,3})\s+(.+)$/);
-    if (h) {
-      if (cur) chunks.push(cur);
-      cur = { level: h[1].length, title: h[2], lines: [line] };
-    } else if (cur) {
-      cur.lines.push(line);
-    }
-  }
-  if (cur) chunks.push(cur);
+  const { lines, sections } = findSections(body);
   const picked = [];
-  for (let i = 0; i < chunks.length; i++) {
-    if (!normalizeKey(chunks[i].title).includes(q)) continue;
-    picked.push(chunks[i].lines.join('\n'));
-    // ## 를 골랐으면 그 아래 ### 들도 함께.
-    if (chunks[i].level === 2) {
-      for (let j = i + 1; j < chunks.length && chunks[j].level > 2; j++, i++) picked.push(chunks[j].lines.join('\n'));
-    }
+  let coveredUntil = -1;
+  for (const s of sections) {
+    if (s.start < coveredUntil || !normalizeKey(s.title).includes(q)) continue;
+    picked.push(lines.slice(s.start, s.end).join('\n').trim());
+    coveredUntil = s.end;
   }
   return picked.length ? picked.join('\n\n').trim() : null;
 }
@@ -310,12 +345,19 @@ function listBackups(category, id) {
   }
 }
 
+let backupSeq = 0;
+
 function backup(category, id, file) {
   if (!existsSync(file)) return null;
   const hdir = historyDir(category);
   mkdirSync(hdir, { recursive: true });
+  // 같은 밀리초에 여러 번 갱신해도 겹치지 않고, 이름순 = 시간순이 되게 순번을 붙인다.
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const name = `${id}.${stamp}.md`;
+  let name;
+  do {
+    backupSeq = (backupSeq + 1) % 1_000_000;
+    name = `${id}.${stamp}-${String(backupSeq).padStart(6, '0')}.md`;
+  } while (existsSync(join(hdir, name)));
   copyFileSync(file, join(hdir, name));
   const all = listBackups(category, id);
   for (const old of all.slice(0, Math.max(0, all.length - HISTORY_KEEP))) unlinkSync(join(hdir, old));
@@ -354,30 +396,26 @@ function serialize(meta, body) {
   return `${lines.join('\n')}\n${body.trim()}\n`;
 }
 
-/** body 안에서 제목에 part 가 들어간 첫 ##/### 절을 newSection 으로 바꾼다. */
+/**
+ * part 로 고른 절 하나를 newSection 으로 바꾼다. 못 찾으면 null, 여럿에 걸리면 오류.
+ * resolveSection 을 쓰므로 extract/append 와 같은 절 경계를 쓴다.
+ */
 export function replacePart(body, part, newSection) {
-  const q = normalizeKey(part);
-  const lines = body.split(/\r?\n/);
-  let start = -1;
-  let level = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const h = lines[i].match(/^(#{2,3})\s+(.+)$/);
-    if (h && normalizeKey(h[2]).includes(q)) {
-      start = i;
-      level = h[1].length;
-      break;
-    }
+  const { lines, section, ambiguous } = resolveSection(body, part);
+  if (ambiguous.length > 1) {
+    throw new Error(`'${part}' 에 맞는 절이 여럿입니다: ${ambiguous.join(' / ')} — 제목을 정확히 주십시오.`);
   }
-  if (start < 0) return null;
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    const h = lines[i].match(/^(#{1,3})\s+/);
-    if (h && h[1].length <= level) {
-      end = i;
-      break;
-    }
+  if (!section) return null;
+  return [...lines.slice(0, section.start), newSection.trim(), '', ...lines.slice(section.end)].join('\n');
+}
+
+/** part 로 고른 절 하나의 현재 본문(제목 줄 포함). */
+function sectionText(body, part) {
+  const { lines, section, ambiguous } = resolveSection(body, part);
+  if (ambiguous.length > 1) {
+    throw new Error(`'${part}' 에 맞는 절이 여럿입니다: ${ambiguous.join(' / ')} — 제목을 정확히 주십시오.`);
   }
-  return [...lines.slice(0, start), newSection.trim(), '', ...lines.slice(end)].join('\n');
+  return section ? lines.slice(section.start, section.end).join('\n') : null;
 }
 
 const META_KEYS = ['title', 'summary', 'aliases', 'order'];
@@ -451,7 +489,7 @@ export function updateGuide(args, who = '') {
     case 'append': {
       if (!content) throw new Error('content 가 필요합니다.');
       if (part) {
-        const sec = extractPart(body, part);
+        const sec = sectionText(body, part);
         if (!sec) throw new Error(`'${part}' 절을 찾지 못했습니다.`);
         body = replacePart(body, part, `${sec.trim()}\n${content.trim()}`);
       } else {
