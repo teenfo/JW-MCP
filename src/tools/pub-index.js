@@ -42,6 +42,9 @@ export function findSubjects(subjects, query) {
   if (!q) return [];
   const exact = subjects.filter((s) => norm(s.name) === q);
   if (exact.length) return exact;
+  // "청소년(기)(젊은이)", "겸허[정숙, 수수함]" — 괄호를 뗀 이름이 똑같으면 그것
+  const bare = subjects.filter((s) => norm(s.name.replace(/\([^)]*\)|\[[^\]]*\]/g, '')) === q);
+  if (bare.length) return bare;
   const starts = subjects.filter((s) => norm(s.name).startsWith(q));
   const contains = subjects.filter((s) => !norm(s.name).startsWith(q) && norm(s.name).includes(q));
   return [...starts, ...contains];
@@ -184,7 +187,8 @@ export async function lookupSubject({ subject, filter, since, langwritten = 'KO'
   if (!data) throw new Error(`「색인」 주제 목록이 서버에 아직 없습니다 (${subjectsPath()}). scripts/build-pub-index.js 를 먼저 실행해야 합니다.`);
   const found = findSubjects(data.subjects, subject);
   if (!found.length) return { text: `「색인」에 "${subject}" 주제가 없습니다. 더 짧은 말이나 다른 표현으로 찾아 보십시오.` };
-  const exact = found.filter((s) => norm(s.name) === norm(subject));
+  const bareName = (n) => norm(n.replace(/\([^)]*\)|\[[^\]]*\]/g, ''));
+  const exact = found.filter((s) => norm(s.name) === norm(subject) || bareName(s.name) === norm(subject));
   if (!exact.length && found.length > 1) {
     return {
       text: [`"${subject}" 와 맞는 주제가 ${found.length}개입니다. subject 에 정확한 이름을 넣어 다시 찾으십시오:`, ...found.slice(0, 40).map((s) => `- ${s.name}`)].join('\n'),

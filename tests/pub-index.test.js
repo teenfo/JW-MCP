@@ -60,6 +60,8 @@ test('주제 이름은 똑같은 것 → 시작 → 포함 순으로 찾는다',
   assert.deepEqual(findSubjects(subjects, '기도').map((s) => s.docid), [1]);
   assert.deepEqual(findSubjects(subjects, '기도,').map((s) => s.docid), [2]);
   assert.deepEqual(findSubjects(subjects, '찬양').map((s) => s.docid), [2]);
+  const yth = [{ name: '청소년 범죄', docid: 5 }, { name: '청소년(기)(젊은이)', docid: 4 }, { name: '십 대 청소년', docid: 6 }];
+  assert.deepEqual(findSubjects(yth, '청소년').map((s) => s.docid), [4], '괄호를 뗀 이름이 같으면 그것');
 });
 
 test('색인 출처 링크를 알아본다', () => {
