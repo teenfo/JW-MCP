@@ -131,6 +131,16 @@ test('새 열이 없는 옛 DB(읽기 전용)에서도 검색된다', () => {
   assert.equal(searchIllustrations(db, { query: '기도 가족' })[0].img_src, '/a');
 });
 
+test('머리 그림 뒤에 바로 소제목이 오면(배부용 「파수대」) 뒤 단락을 모은다', () => {
+  const html = `<article class="docId-2026003 pub-wp26"><header><div class="north_center"><figure><img src="/ko/wol/mp/x/7" alt="지도자들"></figure></div><h1>t</h1></header>
+<div class="bodyTxt"><h2>어떤 사람들은 그렇게 생각합니다</h2><p>정부가 평화를 원합니다.</p>
+<h2>한번 생각해 보세요</h2><p>다른 단락.</p></div>
+<div class="groupFootnote"><div class="fn-ref"><p>a 각주</p></div></div></article>`;
+  const [f] = parseFigures(html).figures;
+  assert.equal(f.section_heading, '어떤 사람들은 그렇게 생각합니다');
+  assert.equal(f.section_text, '[어떤 사람들은 그렇게 생각합니다]\n정부가 평화를 원합니다.');
+});
+
 test('옛 DB 에 소제목 단락 열을 붙인다', async () => {
   const { openIndex } = await import('../src/tools/illustration-index.js');
   const { mkdtempSync } = await import('node:fs');

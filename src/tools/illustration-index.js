@@ -208,7 +208,7 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
           paraSection.set(lastPara, sections.length - 1);
           sections[sections.length - 1].paras.push(lastPara);
         }
-      } else if (!pnum && !$n.closest('.boxSupplement, figure, header').length) {
+      } else if (!pnum && !$n.closest('.boxSupplement, figure, header, .groupFootnote').length) {
         // 번호 없는 본문(체험기·역사 기사·「알고 계십니까?」) — 번호 항이 없는 단락에서 대신 쓴다.
         const t = clean($n.text());
         if (t) sections[sections.length - 1].free.push(t);
@@ -262,9 +262,16 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
   const SECTION_MAX = 6000;
   for (const f of figures) {
     const idx = f._sec || f._refs.filter((n) => paraSection.has(n)).map((n) => paraSection.get(n));
-    const secs = [...new Set(idx.filter((i) => i != null))]
+    const hasText = (sec) => sec.paras.length || sec.free.length;
+    let secs = [...new Set(idx.filter((i) => i != null))]
       .sort((x, y) => x - y)
-      .map((i) => sections[i]).filter((sec) => sec.paras.length || sec.free.length);
+      .map((i) => sections[i])
+      .filter(hasText);
+    // 머리 그림(소제목 바로 앞, 도입 글 없음 — 배부용 「파수대」)은 뒤에 오는 첫 단락을 설명한다.
+    if (!secs.length && f._sec) {
+      const next = sections.slice(Math.max(-1, ...idx.filter((i) => i != null)) + 1).find(hasText);
+      if (next) secs = [next];
+    }
     const parts = secs.map((sec) =>
       [
         `[${sec.heading || '도입'}]`,
