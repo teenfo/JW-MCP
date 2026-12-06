@@ -223,3 +223,37 @@ test('거부되는 상태 변경은 400 + 사유를 준다 (문서 7절)', async
     assert.equal((await badStatus.json()).ok, false);
   });
 });
+
+test('월간 색인 보고서가 있으면 index_report 와 "색인 월간 갱신" 카드를 준다 (문서 3.2절)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jw-rep-'));
+  const file = path.join(dir, 'index-report.json');
+  fs.writeFileSync(file, JSON.stringify({
+    started_at: '2026-12-02T04:00:00.000Z',
+    finished_at: '2026-12-02T05:00:00.000Z',
+    added: { illustrations: 12, videos: 3, segments: 9 },
+    after: { illustrations: { total: 300, unenriched: 0 }, videos: { total: 280, segments: 610, unenriched: 2 } },
+    steps: [{ name: '동영상', ok: false, seconds: 3 }],
+  }));
+  const prev = process.env.JW_INDEX_REPORT;
+  process.env.JW_INDEX_REPORT = file;
+  try {
+    await withServer(async ({ get }) => {
+      const s = await (await get('/summary')).json();
+      assert.equal(s.index_report.added.illustrations, 12);
+      const card = s.sections.find((x) => x.title === '색인 월간 갱신');
+      assert.ok(card);
+      const fail = card.items.find((i) => i.label === '실패 단계');
+      assert.equal(fail.value, '동영상');
+      assert.equal(fail.tone, 'warn');
+    });
+    process.env.JW_INDEX_REPORT = path.join(dir, 'none.json');
+    await withServer(async ({ get }) => {
+      const s = await (await get('/summary')).json();
+      assert.equal(s.index_report, null);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.JW_INDEX_REPORT;
+    else process.env.JW_INDEX_REPORT = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

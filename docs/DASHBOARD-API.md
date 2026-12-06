@@ -115,6 +115,7 @@ Tone = "ok" | "warn" | "danger" | "muted"   // 없으면 기본색
 | `top_tools` | array | `[{tool, n, avg_ms}]` 7일, 최대 5개 |
 | `current.watchtower_issue` | string | 연구용 파수대 호 `YYYYMM00` |
 | `current.workbook_issue` | string | 이번 달 워크북 호 `YYYYMM00` |
+| `index_report` | object\|null | 월간 색인 갱신 보고서(`data/index-report.json`) — `{started_at, finished_at(ISO 문자열), added:{illustrations, videos, segments}, after, steps:[{name, ok, seconds, last}]}`. 아직 실행 전이면 `null` |
 | `sections` | array | 위 3.1 |
 
 시간 단위는 **초**, 타임스탬프는 **Unix epoch 초(소수 포함)** 다. 밀리초가 아니다.

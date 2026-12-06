@@ -27,6 +27,17 @@ import express from 'express';
 
 import { getCurrentIssue, getCurrentWatchtowerIssue } from '../tools/rtf-utils.js';
 import { allTools } from '../tools/registry.js';
+import { readFileSync } from 'node:fs';
+import { indexReportPath } from '../tools/illustration-index.js';
+
+/** 월간 색인 갱신 보고서 — 없거나 깨졌으면 null */
+function readIndexReport() {
+  try {
+    return JSON.parse(readFileSync(indexReportPath(), 'utf8'));
+  } catch {
+    return null;
+  }
+}
 
 const DAY = 24 * 3600;
 
@@ -195,6 +206,22 @@ export class DashStats {
       });
     }
 
+    const rep = readIndexReport();
+    if (rep) {
+      const failed = (rep.steps || []).filter((st) => !st.ok).map((st) => st.name);
+      sections.push({
+        title: '색인 월간 갱신',
+        icon: 'bi-images',
+        items: [
+          { label: '마지막 실행', value: ago(Date.parse(rep.finished_at) / 1000), tone: 'muted' },
+          { label: '새 삽화', value: rep.added?.illustrations ?? 0 },
+          { label: '새 동영상', value: `${rep.added?.videos ?? 0} (구간 ${rep.added?.segments ?? 0})` },
+          { label: '요약 남음', value: (rep.after?.illustrations?.unenriched ?? 0) + (rep.after?.videos?.unenriched ?? 0), tone: 'muted' },
+          { label: '실패 단계', value: failed.length ? failed.join(', ') : '없음', tone: failed.length ? 'warn' : 'ok' },
+        ],
+      });
+    }
+
     const errors = this.recentErrors();
     if (errors.length) {
       sections.push({
@@ -223,6 +250,7 @@ export class DashStats {
         watchtower_issue: getCurrentWatchtowerIssue(),
         workbook_issue: getCurrentIssue(),
       },
+      index_report: rep,
       sections,
     };
   }

@@ -1,0 +1,20 @@
+# /etc/systemd/system/jw-index-monthly.service
+# jw-index-monthly.timer 가 매월 2일 04:00(KST)에 부른다.
+# 삽화·동영상 색인에 새 호·새 동영상을 더하고, 로컬 LLM 게이트웨이로 요약한다(Claude 미사용).
+# 결과는 data/index-report.json → /api/dash/summary "색인 월간 갱신" 카드.
+[Unit]
+Description=jw-mcp 삽화·동영상 색인 월간 갱신
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=jwmcp
+Group=jwmcp
+WorkingDirectory=/opt/jw-mcp
+# LLMGW_URL·LLMGW_TOKEN·LLMGW_ROLE (enrich-*.js 가 쓴다)
+EnvironmentFile=/opt/jw-mcp/.env
+ExecStart=/usr/bin/node scripts/monthly-index.js
+# LLM 요약이 게이트웨이 batch 줄에서 기다릴 수 있다.
+TimeoutStartSec=12h
+Nice=10

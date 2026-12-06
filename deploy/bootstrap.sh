@@ -88,6 +88,8 @@ step "systemd 유닛 배치"
 install -m 644 "$REPO_DIR/deploy/jw-mcp.service"        /etc/systemd/system/jw-mcp.service
 install -m 644 "$REPO_DIR/deploy/jw-mcp-update.service" /etc/systemd/system/jw-mcp-update.service
 install -m 644 "$REPO_DIR/deploy/jw-mcp-update.timer"   /etc/systemd/system/jw-mcp-update.timer
+install -m 644 "$REPO_DIR/deploy/jw-index-monthly.service" /etc/systemd/system/jw-index-monthly.service
+install -m 644 "$REPO_DIR/deploy/jw-index-monthly.timer"   /etc/systemd/system/jw-index-monthly.timer
 chmod +x "$REPO_DIR/deploy/update.sh"
 systemctl daemon-reload
 
@@ -103,6 +105,7 @@ visudo -cf /etc/sudoers.d/jw-mcp >/dev/null
 step "서비스 기동"
 systemctl enable --now jw-mcp.service
 systemctl enable --now jw-mcp-update.timer
+systemctl enable --now jw-index-monthly.timer
 sleep 2
 systemctl is-active --quiet jw-mcp.service \
   && echo "   ✅ jw-mcp.service active" \

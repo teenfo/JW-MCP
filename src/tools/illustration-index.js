@@ -43,6 +43,11 @@ export function illustrationsDbPath() {
   return process.env.JW_ILLUSTRATIONS_DB || path.join(ROOT, 'data', 'illustrations.db');
 }
 
+/** 월간 색인 갱신 보고서(scripts/monthly-index.js 가 쓰고 /api/dash/summary 가 읽는다) */
+export function indexReportPath() {
+  return process.env.JW_INDEX_REPORT || path.join(path.dirname(illustrationsDbPath()), 'index-report.json');
+}
+
 // ============================================================================
 // 스키마
 // ============================================================================
