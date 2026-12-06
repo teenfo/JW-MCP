@@ -31,7 +31,7 @@
 
 import * as cheerio from 'cheerio';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, parseCitation, resolveBook, bookLabel } from './wol-document.js';
@@ -79,13 +79,15 @@ CREATE TABLE IF NOT EXISTS illustrations (
 );
 CREATE INDEX IF NOT EXISTS idx_illus_pub ON illustrations (pub_symbol, issue);
 CREATE TABLE IF NOT EXISTS sources (
-  docid        INTEGER PRIMARY KEY,
+  docid        INTEGER NOT NULL,
+  lang         TEXT NOT NULL DEFAULT 'KO',     -- WOL 문서 번호는 언어판끼리 같다 → 언어별로 따로 센다
   pub_symbol   TEXT,
   pub_label    TEXT,
   issue        TEXT,
   title        TEXT,
   figures      INTEGER,
-  fetched_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  fetched_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (docid, lang)
 );
 `;
 
@@ -229,8 +231,20 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
 export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = {}) {
   const Database = require('better-sqlite3');
   if (readonly && !existsSync(dbPath)) return null;
+  if (!readonly) mkdirSync(path.dirname(dbPath), { recursive: true }); // data/ 는 gitignore 라 새 체크아웃엔 없다
   const db = new Database(dbPath, { readonly, fileMustExist: readonly });
-  if (!readonly) db.exec(SCHEMA);
+  if (!readonly) {
+    // 첫 판 sources 는 lang 없이 docid 만 키였다 — 언어 열을 넣어 옮긴다(기존 행은 KO).
+    const cols = db.prepare("SELECT name FROM pragma_table_info('sources')").all().map((c) => c.name);
+    if (cols.length && !cols.includes('lang')) {
+      db.exec(`ALTER TABLE sources RENAME TO sources_v1;`);
+      db.exec(SCHEMA);
+      db.exec(`INSERT INTO sources (docid, lang, pub_symbol, pub_label, issue, title, figures, fetched_at)
+               SELECT docid, 'KO', pub_symbol, pub_label, issue, title, figures, fetched_at FROM sources_v1;
+               DROP TABLE sources_v1;`);
+    }
+    db.exec(SCHEMA);
+  }
   return db;
 }
 

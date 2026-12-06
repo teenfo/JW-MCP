@@ -87,7 +87,11 @@ async function main() {
         if (!hasForeignScript(p.summary) && !hasForeignScript(p.keywords)) break;
       }
       p.keywords = p.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
-      if (hasForeignScript(p.summary)) throw new Error('요약에 한자·영어가 섞여 비워 둠');
+      if (hasForeignScript(p.summary)) {
+        // 비운 채로 저장한다(섞인 옛 요약이 남지 않게). 다음 보통 실행 때 다시 시도된다.
+        update.run(null, p.keywords || null, p.scriptures, p.is_experience, `gw:${ROLE}`, r.id);
+        throw new Error('요약에 한자·영어가 섞여 비워 둠');
+      }
       update.run(p.summary, p.keywords, p.scriptures, p.is_experience, `gw:${ROLE}`, r.id);
       ok++;
       if (ok % 20 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);

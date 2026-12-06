@@ -111,7 +111,11 @@ async function main() {
       // 세 번 다 섞이면 섞인 주제어만 빼고, 요약이 섞였으면 비워 둔다(도구는 그림 설명을 보여 준다).
       const keywords = parsed.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
       const summary = hasForeignScript(parsed.summary) ? null : parsed.summary;
-      if (!summary) throw new Error('요약에 한자·영어가 섞여 비워 둠');
+      if (!summary) {
+        // 비운 채로 저장한다(섞인 옛 요약이 남지 않게). 다음 보통 실행 때 다시 시도된다.
+        update.run(null, keywords || null, out.model, r.id);
+        throw new Error('요약에 한자·영어가 섞여 비워 둠');
+      }
       update.run(summary, keywords, out.model, r.id);
       ok++;
       if (ok % 10 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);

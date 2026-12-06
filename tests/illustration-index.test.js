@@ -120,3 +120,25 @@ test('한자·영어가 섞인 LLM 출력을 잡는다', async () => {
   assert.equal(hasForeignScript('도덕적 bend 를'), true);
   assert.equal(hasForeignScript('JW 방송, 감사, 시 23:4'), false);
 });
+
+test('첫 판 sources(언어 열 없음)를 언어별 키로 옮기고 data 폴더를 만든다', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { openIndex } = await import('../src/tools/illustration-index.js');
+  const dir = mkdtempSync(path.join(tmpdir(), 'illus-'));
+  const dbPath = path.join(dir, 'nested', 'illustrations.db');
+  const old = new Database((await import('node:fs')).mkdirSync(path.dirname(dbPath), { recursive: true }) && dbPath);
+  old.exec('CREATE TABLE sources (docid INTEGER PRIMARY KEY, pub_symbol TEXT, pub_label TEXT, issue TEXT, title TEXT, figures INTEGER, fetched_at TEXT)');
+  old.prepare("INSERT INTO sources VALUES (2026601, 'w', 'x', '2026-10', 't', 3, '2026-12-06')").run();
+  old.close();
+  const db = openIndex(dbPath, { readonly: false });
+  assert.deepEqual(db.prepare('SELECT docid, lang FROM sources').all(), [{ docid: 2026601, lang: 'KO' }]);
+  db.prepare("INSERT INTO sources (docid, lang) VALUES (2026601, 'E')").run();
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sources').get().n, 2, '같은 문서 번호도 언어가 다르면 따로');
+  db.close();
+  const fresh = openIndex(path.join(dir, 'a', 'b', 'new.db'), { readonly: false });
+  assert.ok(fresh);
+  fresh.close();
+  rmSync(dir, { recursive: true, force: true });
+});

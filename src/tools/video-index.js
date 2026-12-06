@@ -12,7 +12,7 @@
  */
 
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { splitTerms } from './illustration-index.js';
@@ -136,6 +136,7 @@ export function fmtTime(sec) {
 export function openVideoIndex(dbPath = videosDbPath(), { readonly = true } = {}) {
   const Database = require('better-sqlite3');
   if (readonly && !existsSync(dbPath)) return null;
+  if (!readonly) mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath, { readonly, fileMustExist: readonly });
   if (!readonly) {
     db.pragma('foreign_keys = ON');
