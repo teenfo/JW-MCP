@@ -199,11 +199,12 @@ export function videoSegments(id, { q } = {}, { dbPath } = {}) {
   return withDb(() => openVideoIndex(dbPath), (db) => {
     const v = db.prepare('SELECT id, title, url, source_label, first_published FROM videos WHERE id = ?').get(Number(id));
     if (!v) return { ok: false, error: 'not_found' };
-    const [tw, tp] = termsWhere(q, ['s.summary', 's.keywords', 's.scriptures']);
+    // 목록(listVideos)과 같은 열로 맞춘다 — 제목에만 있는 낱말로 맞은 동영상이 상세에서 0구간이 되지 않게.
+    const [tw, tp] = termsWhere(q, ['v.title', 's.summary', 's.keywords', 's.scriptures']);
     const matched = tw.length ? `(CASE WHEN ${tw.join(' AND ')} THEN 1 ELSE 0 END)` : '0';
     const segs = db
       .prepare(`SELECT s.seq, s.start_sec, s.end_sec, s.summary, s.keywords, s.scriptures, s.is_experience, ${matched} AS matched
-                  FROM video_segments s WHERE s.video_id = ? ORDER BY s.seq`)
+                  FROM video_segments s JOIN videos v ON v.id = s.video_id WHERE s.video_id = ? ORDER BY s.seq`)
       .all(...tp, v.id)
       .map((s) => ({
         seq: s.seq,

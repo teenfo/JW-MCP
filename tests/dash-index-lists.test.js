@@ -44,6 +44,7 @@ test('삽화 목록은 최신 호부터, 쪽 단위로 돌려준다', () => {
   assert.equal(r.items[0].issue, '2026-10');
   assert.equal(r.items[0].image, 'https://wol.jw.org/ko/wol/mp/a/1s', '작은 그림을 우선하고 절대 주소로');
   assert.deepEqual(r.items[0].tags, ['기도', '청소년']);
+  assert.deepEqual(r.items[0].keywords, ['기도', '묵상'], '쉼표 구분 주제어는 배열로 나눈다');
   const p2 = listIllustrations({ size: 2, page: 2 }, { dbPath: ip });
   assert.equal(p2.items.length, 1);
   assert.equal(p2.items[0].pub, 'g');
@@ -102,4 +103,7 @@ test('동영상 구간: 시각·경험담·맞은 구간 표시, 없는 id 는 n
   assert.equal(r.segments[1].experience, true);
   assert.deepEqual(r.segments.map((s) => s.matched), [false, true]);
   assert.equal(videoSegments(99, {}, { dbPath: vp }).error, 'not_found');
+  // 목록에서 제목 낱말로 맞았으면 상세에서도 맞은 구간이 있어야 한다.
+  assert.equal(listVideos({ q: '월간 박해' }, { dbPath: vp }).items[0].hits, 1);
+  assert.deepEqual(videoSegments(1, { q: '월간 박해' }, { dbPath: vp }).segments.map((s) => s.matched), [false, true]);
 });
