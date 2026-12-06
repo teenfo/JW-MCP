@@ -105,6 +105,24 @@ export function docidFromUrl(url) {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/**
+ * 「색인」 출처 링크(/wol/pc/…/{색인 문서}/{줄}/{출처})인가. 이 링크는 인용된 문서를 그대로 열어 준다 —
+ * 문서 번호는 그 페이지의 article.docId-N 에서 읽는다(2026-12-06 확인: 파25.03 10-11 → 2025321).
+ */
+export function isCitationUrl(url) {
+  return /^(?:https:\/\/wol\.jw\.org)?\/[^/]+\/wol\/pc\/[^/]+\/[^/]+\/\d+\/\d+\/\d+/.test(String(url || ''));
+}
+
+export async function docidFromCitationUrl(url) {
+  const full = String(url).startsWith('http') ? String(url) : `https://wol.jw.org${url}`;
+  const $ = await fetchWolPage(full);
+  if (!$) throw new Error(`색인 출처 링크를 열지 못했습니다: ${full}`);
+  const cls = $('article').first().attr('class') || '';
+  const m = cls.match(/\bdocId-(\d+)\b/);
+  if (!m) throw new Error(`색인 출처 링크에서 문서 번호를 찾지 못했습니다: ${full}`);
+  return parseInt(m[1], 10);
+}
+
 // ============================================================================
 // 성구 인용
 // ============================================================================
@@ -645,7 +663,10 @@ export const getWolDocumentTool = {
     type: 'object',
     properties: {
       docid: { type: 'number', description: 'WOL 문서 번호 (예: 1102025915)' },
-      url: { type: 'string', description: 'wol.jw.org 문서 링크 (https://wol.jw.org/…/wol/d/…/{번호})' },
+      url: {
+        type: 'string',
+        description: 'wol.jw.org 문서 링크 (https://wol.jw.org/…/wol/d/…/{번호}) 또는 publication_index 가 준 출처 링크(/wol/pc/…)',
+      },
       symbol: { type: 'string', description: '출판물 기호 — number 와 함께 쓴다 (예: wcg)' },
       number: { type: 'number', description: '목차에서 제목 앞에 붙은 번호 (예: 15)' },
       paragraphs: { type: 'string', description: '번호 붙은 항 범위 (예: "1-11"). 번호 항이 없는 문서에는 쓰지 않습니다.' },
@@ -671,7 +692,7 @@ export async function getWolDocument({ docid, url, symbol, number, paragraphs, i
 
   let id = docid ? parseInt(docid, 10) : null;
   if (!id && url) {
-    id = docidFromUrl(url);
+    id = isCitationUrl(url) ? await docidFromCitationUrl(url) : docidFromUrl(url);
     if (!id) throw new Error(`wol.jw.org 문서 링크가 아닙니다: ${url}`);
   }
   if (!id && symbol && number) id = (await findDocidByNumber({ symbol, number: parseInt(number, 10), langwritten })).docid;

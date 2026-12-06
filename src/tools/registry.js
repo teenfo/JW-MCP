@@ -21,6 +21,7 @@ import { lessonTools, handleLessonTools } from './lesson-tools.js';
 import { wolDocumentTools, handleWolDocumentTools } from './wol-document.js';
 import { guidebookTools, handleGuidebookTools } from './guidebook-tools.js';
 import { illustrationTools, handleIllustrationTools } from './illustration-index.js';
+import { pubIndexTools, handlePubIndexTools } from './pub-index.js';
 import { videoTools, handleVideoTools } from './video-index.js';
 import {
   guideTools,
@@ -44,6 +45,7 @@ export const allTools = [
   ...guidebookTools,
   // 삽화 색인 — 서버에 미리 수집한 SQLite 만 읽는다(scripts/build-illustration-index.js).
   ...illustrationTools,
+  ...pubIndexTools,
   // 동영상 자막 색인 — 서버에 미리 수집한 SQLite 만 읽는다(scripts/build-video-index.js).
   ...videoTools,
   // 개인 정리 지침(guide_*) — jw.org 를 부르지 않고 서버 디스크의 md 만 읽는다.
@@ -61,6 +63,7 @@ const toolHandlers = [
   handleWolDocumentTools,
   handleGuidebookTools,
   handleIllustrationTools,
+  handlePubIndexTools,
   handleVideoTools,
   handleGuideTools,
   handleGuideUpdate,
