@@ -227,12 +227,12 @@ export const guideCommonTool = {
 export const guideAssignmentTool = {
   name: 'guide_assignment',
   description:
-    '[개인 정리 지침 — jw.org 원문 아님] 주중 집회(생활과 봉사) 임명 과제별 지침을 가져옵니다: 집회 사회, 성경에 담긴 보물, ' +
-    '영적 보물 찾기, 그리스도인 생활, 회중의 필요, 야외 봉사 학생 과제·실연 등. 구성 템플릿·시간 배분·자주 쓰는 표현·' +
+    '[개인 정리 지침 — jw.org 원문 아님] 집회 임명 과제별 지침을 가져옵니다: 주중 집회 사회, 성경에 담긴 보물, ' +
+    '영적 보물 찾기, 그리스도인 생활, 회중의 필요, 야외 봉사 학생 과제·실연, 회중 성서 연구, 주말 「파수대」 연구 사회 등. 구성 템플릿·시간 배분·자주 쓰는 표현·' +
     '특히 볼 「익」 과가 들어 있습니다. name 을 생략하면 목록을 돌려줍니다.',
   inputSchema: {
     type: 'object',
-    properties: { name: nameSchema('"사회", "성경에 담긴 보물", "영적 보물", "학생 과제"'), part: partSchema },
+    properties: { name: nameSchema('"사회", "성경에 담긴 보물", "영적 보물", "학생 과제", "파수대 연구"'), part: partSchema },
     required: [],
   },
 };
