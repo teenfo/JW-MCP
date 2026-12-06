@@ -183,7 +183,10 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
     const src = img.attr('src');
     if (!src || !/\/wol\/mp\//.test(src)) return;
     const box = $n.closest('.boxSupplement');
-    const caption = clean($n.find('figcaption').text());
+    // 그림 제목 끝의 각주 표시(a.fn → "…(1항 참조)b")는 뺀다.
+    const cap = $n.find('figcaption').clone();
+    cap.find('a.fn, sup').remove();
+    const caption = clean(cap.text()).replace(/\)\s*[a-z]$/, ')');
     const refs = parseParaRefs(caption);
     const ctxParas = (refs.length ? refs : lastPara ? [lastPara] : []).filter((n) => paragraphs.has(n));
     const paraText = ctxParas.map((n) => `${n}. ${paragraphs.get(n).text}`).join(' ').slice(0, 700);

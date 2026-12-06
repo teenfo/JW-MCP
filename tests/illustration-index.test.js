@@ -29,7 +29,7 @@ const HTML = `<html><body><article id="article" class="article document pub-w do
 <p><span class="parNum" data-pnum="14">14</span> 사랑을 나타냅니다.</p>
 <p><span class="parNum" data-pnum="15">15</span> 서로 돕습니다 (<a class="b" data-bid="3-1">요한복음 13:35</a>).</p>
 <figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/600" alt="한 형제가 자매에게 생수병을 전달합니다." width="1200" height="451">
-<figcaption class="figcaption"><p>진실한 사랑을 나타냅니다 (14, 15항 참조)</p></figcaption></figure>
+<figcaption class="figcaption"><p>진실한 사랑을 나타냅니다 (14, 15항 참조)<a class="fn" href="#">b</a></p></figcaption></figure>
 <div class="boxSupplement"><div class="boxTtl">기도하는 법</div><div class="boxContent">
 <figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/601" alt="가족이 함께 기도합니다."></figure></div></div>
 <figure><img src="/ko/wol/mp/r8/lp-ko/w26/2026/598" alt="중복"></figure>
@@ -60,6 +60,7 @@ test('그림마다 주소·설명·제목·면·소제목·항·성구를 뽑는
   assert.equal(a.scripture_keys, ' 23:60 ');
 
   assert.equal(b.page, 14);
+  assert.equal(b.caption, '진실한 사랑을 나타냅니다 (14, 15항 참조)', '각주 표시는 뺀다');
   assert.equal(b.para_refs, '14,15');
   assert.equal(b.scripture_keys, ' 43:13 ');
 
