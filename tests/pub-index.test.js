@@ -41,7 +41,9 @@ test('주제 문서를 소주제·출처로 나눈다', () => {
   const paths = s.entries.map((e) => e.path);
   assert.deepEqual(paths, ['가정에서 › 가장', '강함', '거짓 겸손', '겸손을 가르침 › 자녀에게', '길러 나감', '성경에 나오는 본 › 기드온']);
   const kids = s.entries[3].citations;
-  assert.deepEqual(kids.map((c) => c.text), ['깨19.2 6-7', '파15 11/15 5-6, 10-11', '파96 5/15 13'], '면만 오는 조각은 앞 출처에 잇는다');
+  assert.deepEqual(kids.map((c) => c.text), ['깨19.2 6-7', '파15 11/15 5-6', '파15 11/15 10-11', '파96 5/15 13'], '면만 오는 조각은 앞 출처의 호를 물려받는다');
+  assert.equal(kids[2].href, '/ko/wol/pc/r8/lp-ko/1200272810/5/6', '조각의 링크(다른 기사일 수 있음)는 따로 둔다');
+  assert.equal(kids[2].year, 2015);
   assert.equal(kids[0].href, '/ko/wol/pc/r8/lp-ko/1200272810/5/0');
 });
 

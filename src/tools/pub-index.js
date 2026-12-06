@@ -100,9 +100,12 @@ export function parseSubject(html) {
     pcLinks.each((_, a) => {
       const text = clean($(a).text()).replace(/[;,]\s*$/, '');
       const href = $(a).attr('href');
-      // 출판물 약호 없이 면만 오는 조각은 앞 출처에 잇는다.
+      // 출판물 약호 없이 면만 오는 조각(" 10-11;")은 같은 호의 다른 면 — 다른 기사일 수 있어 링크는 따로 두고
+      // 앞 출처의 약호·호를 물려받는다("파15 11/15 5-6," + " 10-11" → "파15 11/15 10-11").
       if (citations.length && /^[\d\s,\-–]+$/.test(text)) {
-        citations[citations.length - 1].text += `, ${text}`;
+        const prev = citations[citations.length - 1];
+        const prefix = (prev.text.match(/^(.*\s)[\d,\-–]+$/) || [])[1] || '';
+        citations.push({ text: `${prefix}${text.trim()}`, href, year: prev.year });
         return;
       }
       citations.push({ text, href, year: citationYear(text) });
