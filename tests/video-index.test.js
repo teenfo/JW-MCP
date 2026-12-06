@@ -55,3 +55,20 @@ test('검색은 동영상마다 가장 잘 맞는 구간 하나', () => {
   assert.deepEqual(searchVideos(db, { query: '감사', experience_only: true }).map((r) => r.lank), ['a']);
   assert.deepEqual(searchVideos(db, { query: '감사', source: 'lff' }).map((r) => r.lank), ['b']);
 });
+
+test('태그·인물만으로도 찾고, 주제어와 함께 쓰면 둘 다 맞아야 한다', () => {
+  const db = new Database(':memory:');
+  db.exec(SCHEMA);
+  db.prepare(`INSERT INTO videos (id, lank, title, source, first_published, url, segments, tags, people) VALUES
+    (1, 'a', '용기 있는 청소년', 'teen', '2024-01-01', 'u1', 2, '|청소년|용기|', NULL),
+    (2, 'b', '다윗과 골리앗', 'bibledrama', '2022-01-01', 'u2', 1, '|성경 장면|용기|', '|다윗|')`).run();
+  db.prepare(`INSERT INTO video_segments (video_id, seq, start_sec, end_sec, text, keywords) VALUES
+    (1, 0, 0, 300, '학교에서', '학교'), (1, 1, 300, 600, '증거', '증거'), (2, 0, 0, 300, '골리앗', '믿음')`).run();
+  assert.deepEqual(searchVideos(db, { tags: '용기' }).map((r) => r.lank).sort(), ['a', 'b']);
+  const a = searchVideos(db, { tags: '청소년, 용기' });
+  assert.deepEqual(a.map((r) => r.lank), ['a']);
+  assert.equal(a[0].seq, 0, '태그만으로 찾으면 첫 구간이 대표');
+  assert.deepEqual(searchVideos(db, { people: '다윗' }).map((r) => r.lank), ['b']);
+  assert.deepEqual(searchVideos(db, { tags: '용기', query: '증거' }).map((r) => r.lank), ['a']);
+  assert.throws(() => searchVideos(db, {}), /하나는/);
+});

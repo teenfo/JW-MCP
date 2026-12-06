@@ -3,6 +3,8 @@
  * 동영상 자막 색인 수집 — jw.org 동영상 정보와 자막(WebVTT)을 SQLite 에 넣는다. LLM 을 쓰지 않는다.
  *
  *   node scripts/build-video-index.js [--since 2023-12-01] [--to 2027-02-28] [--sources monthly,lff,mwb] [--db data/videos.db]
+ *   --sources 에 쓸 수 있는 이름: CATEGORY 의 키(monthly·lff·talks·morning·convention·interviews·teen·family·bjf·
+ *   biblebooks·bibledrama) 와 mwb. 기본은 전부.
  *
  * 출처 (2026-12-06 실측)
  *   monthly  미디에이터 분류 StudioMonthlyPrograms (월간 JW 방송) — since 이후 게시분
@@ -27,7 +29,7 @@ const iso = (d) => d.toISOString().slice(0, 10);
 const now = new Date();
 const SINCE = args.since || iso(new Date(now.getTime() - 3 * 365 * 864e5));
 const TO = args.to || iso(new Date(now.getTime() + 60 * 864e5));
-const SOURCES = (args.sources || 'monthly,lff,mwb').split(',');
+const SOURCES = (args.sources || 'monthly,lff,mwb,talks,morning,convention,interviews,teen,family,bjf,biblebooks,bibledrama').split(',');
 const DB_PATH = args.db || videosDbPath();
 const lang = resolveLocale(args.lang || 'KO');
 const MEDIATOR = 'https://b.jw-cdn.org/apis/mediator/v1';
@@ -44,9 +46,23 @@ async function get(url, kind = 'text') {
   return kind === 'json' ? res.json() : res.text();
 }
 
+// 출처 이름 → 미디에이터 분류 키들. 분류 나무는 VideoOnDemand 아래를 실측(2026-12-06)해 골랐다.
+// 화면 해설(…AD)·노래 분류는 같은 동영상의 다른 판이거나 자막 내용이 가사뿐이라 뺐다.
 const CATEGORY = {
-  monthly: { key: 'StudioMonthlyPrograms', label: '월간 JW 방송' },
-  lff: { key: 'SeriesLFFVideos', label: '「행복한 삶」 책 동영상' },
+  monthly: { keys: ['StudioMonthlyPrograms'], label: '월간 JW 방송' },
+  lff: { keys: ['SeriesLFFVideos'], label: '「행복한 삶」 책 동영상' },
+  talks: { keys: ['StudioTalks'], label: 'JW 방송 연설' },
+  morning: { keys: ['VODPgmEvtMorningWorship'], label: '아침 숭배' },
+  convention: { keys: ['2026Convention', '2025Convention'], label: '지역 대회' },
+  interviews: {
+    keys: ['VODIntExpTransformations', 'VODIntExpBlessings', 'VODIntExpEndurance', 'VODIntExpYouth', 'VODIntExpArchives', 'OriginsLife'],
+    label: '인터뷰와 경험담',
+  },
+  teen: { keys: ['TeenSpiritualGrowth', 'TeenSocialLife', 'TeenGoals', 'TeenWhatPeersSay', 'TeenMovies'], label: '청소년' },
+  family: { keys: ['FamilyChallenges', 'FamilyDatingMarriage', 'FamilyWorship', 'FamilyMovies'], label: '가족' },
+  bjf: { keys: ['SeriesBJFLessons'], label: '여호와의 친구가 되세요' },
+  biblebooks: { keys: ['SeriesBibleBooks'], label: '성경 책 소개' },
+  bibledrama: { keys: ['VODMoviesBibleTimes', 'DramasGoodNews'], label: '성경 드라마' },
 };
 
 /** 분류 → 동영상 목록 */
@@ -102,14 +118,26 @@ async function main() {
   const targets = [];
   for (const s of SOURCES) {
     if (CATEGORY[s]) {
-      const media = await categoryMedia(CATEGORY[s].key);
-      for (const m of media) {
-        if (s === 'monthly' && String(m.firstPublished).slice(0, 10) < SINCE) continue;
-        targets.push({ lank: m.languageAgnosticNaturalKey, media: m, source: s, source_label: CATEGORY[s].label });
+      for (const key of CATEGORY[s].keys) {
+        for (const m of await categoryMedia(key)) {
+          if (s === 'monthly' && String(m.firstPublished).slice(0, 10) < SINCE) continue;
+          targets.push({ lank: m.languageAgnosticNaturalKey, media: m, source: s, source_label: CATEGORY[s].label });
+        }
       }
     } else if (s === 'mwb') {
       for (const v of await workbookVideos()) targets.push({ ...v, source: 'mwb', source_label: '집회 교재 동영상', ref: `집회 교재 ${v.week}` });
     }
+  }
+  // 같은 동영상이 여러 분류에 들어 있다(예: 인터뷰가 청소년에도). 먼저 나온 출처 하나만 남긴다.
+  {
+    const seen = new Set();
+    const keep = [];
+    for (const t of targets) {
+      if (!t.ref && seen.has(t.lank)) continue;
+      if (!t.ref) seen.add(t.lank);
+      keep.push(t);
+    }
+    targets.splice(0, targets.length, ...keep);
   }
   console.log(`대상 ${targets.length}개 (이미 있음 ${targets.filter((t) => have.has(t.lank)).length})`);
 

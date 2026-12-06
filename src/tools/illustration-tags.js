@@ -75,8 +75,9 @@ export function encodePeople(list) {
 export const decodeTags = (s) => String(s || '').split('|').filter(Boolean);
 
 /** LLM 프롬프트에 넣을 목록 */
-export function vocabularyPrompt() {
+export function vocabularyPrompt({ skipAxes = [] } = {}) {
   return Object.entries(TAG_AXES)
+    .filter(([axis]) => !skipAxes.includes(axis))
     .map(([axis, tags]) => `- ${axis}: ${tags.join(', ')}`)
     .join('\n');
 }

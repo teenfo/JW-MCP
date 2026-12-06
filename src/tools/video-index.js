@@ -15,7 +15,8 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { splitTerms } from './illustration-index.js';
+import { splitTerms, parseTagFilter } from './illustration-index.js';
+import { decodeTags } from './illustration-tags.js';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS videos (
   subtitles_url   TEXT,
   url             TEXT NOT NULL,           -- https://www.jw.org/finder?wtlocale=KO&lank=…
   segments        INTEGER,
+  tags            TEXT,                    -- 로컬 LLM: 삽화와 같은 고정 태그 "|청소년|용기|" (scripts/tag-videos.js)
+  people          TEXT,                    -- 로컬 LLM: 제목·요약에 나오는 성경 인물·나라 "|다윗|"
   collected_at    TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (lank, lang)
 );
@@ -141,6 +144,9 @@ export function openVideoIndex(dbPath = videosDbPath(), { readonly = true } = {}
   if (!readonly) {
     db.pragma('foreign_keys = ON');
     db.exec(SCHEMA);
+    // 태그 열(2026-12-06 추가)이 없는 옛 DB 에 열을 붙인다.
+    const cols = new Set(db.prepare("SELECT name FROM pragma_table_info('videos')").all().map((c) => c.name));
+    for (const c of ['tags', 'people']) if (!cols.has(c)) db.exec(`ALTER TABLE videos ADD COLUMN ${c} TEXT`);
   }
   return db;
 }
@@ -157,9 +163,12 @@ const FIELD_WEIGHTS = [
  * 구간 단위로 찾고, 같은 동영상은 가장 잘 맞는 구간 하나로 묶는다.
  * experience_only: 경험담·인터뷰 구간만.
  */
-export function searchVideos(db, { query, source, since, experience_only, limit = 8, langwritten = 'KO' } = {}) {
+export function searchVideos(db, { query, source, since, experience_only, tags, people, limit = 8, langwritten = 'KO' } = {}) {
   const terms = splitTerms(query);
-  if (!terms.length) throw new Error('query(주제어)를 넣어 주십시오.');
+  const tagList = parseTagFilter(tags);
+  if (!terms.length && !tagList.length && !people) throw new Error('query(주제어)·tags(태그)·people(인물) 중 하나는 넣어 주십시오.');
+  const hasTags = db.prepare("SELECT 1 FROM pragma_table_info('videos') WHERE name = 'tags'").get();
+  if ((tagList.length || people) && !hasTags) throw new Error('이 동영상 색인에는 아직 태그가 없습니다.');
   const parts = [];
   const scoreParams = [];
   for (const t of terms) {
@@ -169,7 +178,8 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
       scoreParams.push(like);
     }
   }
-  const score = parts.join(' + ');
+  // 태그·인물만으로 찾을 때는 모든 구간이 1점 — 동영상마다 첫 구간을 대표로 낸다.
+  const score = parts.length ? parts.join(' + ') : '1';
   const matchedParams = [];
   const matched = terms
     .map((t) => {
@@ -178,7 +188,7 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
       for (let i = 0; i < cols.length; i++) matchedParams.push(like);
       return `(CASE WHEN ${cols.join(' OR ')} THEN 1 ELSE 0 END)`;
     })
-    .join(' + ');
+    .join(' + ') || '0';
   const where = ['v.lang = ?'];
   const params = [String(langwritten || 'KO').toUpperCase()];
   if (source) {
@@ -190,6 +200,14 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
     params.push(String(since));
   }
   if (experience_only) where.push('s.is_experience = 1');
+  for (const t of tagList) {
+    where.push('v.tags LIKE ?');
+    params.push(`%|${t}|%`);
+  }
+  if (people) {
+    where.push('v.people LIKE ?');
+    params.push(`%|${String(people).trim()}|%`);
+  }
 
   const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
   const sql = `
@@ -206,8 +224,10 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
   return db.prepare(sql).all(...scoreParams, ...matchedParams, ...params);
 }
 
-export function renderVideoResults(rows, { query, total }) {
-  const head = `동영상 자막 색인 검색 — "${query}" : ${rows.length}건${total != null ? ` (색인 동영상 ${total}개)` : ''}`;
+export function renderVideoResults(rows, { query, tags, people, total }) {
+  const tagText = Array.isArray(tags) ? tags.join(', ') : tags;
+  const what = [query && `"${query}"`, tagText && `태그 ${tagText}`, people && `인물 ${people}`].filter(Boolean).join(', ');
+  const head = `동영상 자막 색인 검색 — ${what} : ${rows.length}건${total != null ? ` (색인 동영상 ${total}개)` : ''}`;
   if (!rows.length) return `${head}\n\n찾은 동영상이 없습니다. 다른 낱말로 다시 찾아 보십시오.`;
   const out = [head, ''];
   rows.forEach((r, i) => {
@@ -218,6 +238,8 @@ export function renderVideoResults(rows, { query, total }) {
     if (r.summary) out.push(`- 요약: ${r.summary}`);
     if (r.keywords) out.push(`- 주제어: ${r.keywords}`);
     if (r.scriptures) out.push(`- 성구: ${r.scriptures}`);
+    if (r.tags) out.push(`- 태그: ${decodeTags(r.tags).join(', ')}`);
+    if (r.people) out.push(`- 인물·장소: ${decodeTags(r.people).join(', ')}`);
     if (!r.summary) out.push(`- 자막 일부: ${r.excerpt}…`);
     out.push(`- 동영상: ${r.url}`);
     out.push('');
@@ -229,20 +251,28 @@ export function renderVideoResults(rows, { query, total }) {
 export const videoSearchTool = {
   name: 'video_search',
   description:
-    'jw.org 동영상 자막 색인에서 주제어로 동영상 후보를 찾습니다(현재 범위: 최근 3년 월간 JW 방송, 집회 교재 동영상, 「행복한 삶」 책 동영상). ' +
+    'jw.org 동영상 자막 색인에서 주제어·태그·인물로 동영상 후보를 찾습니다(범위: 월간 JW 방송·연설, 아침 숭배, 대회 프로그램, 인터뷰와 경험담, 청소년·가족, 「여호와의 친구가 되세요」, 성경 책 소개·성경 드라마, 집회 교재 동영상, 「행복한 삶」 책 동영상). ' +
+    '태그는 삽화와 같은 고정 목록(illustration_tag_list)이며, 삽화와 동영상을 한 번에 보려면 tag_search 를 씁니다. ' +
     '긴 동영상은 구간별로 색인되어 있어 맞는 구간의 시작 시각을 함께 돌려줍니다. 결과마다 출처·게시일·길이, 요약, 주제어, 성구, 경험담 여부, jw.org 동영상 주소가 붙습니다. ' +
     '연설의 예화·경험담 후보를 찾을 때 씁니다 — 후보 제안만 하고 사용자가 고른 것만 원고에 넣습니다. jw.org 에 요청하지 않아 빠릅니다.',
   inputSchema: {
     type: 'object',
     properties: {
       query: { type: 'string', description: '주제어 (여러 낱말은 공백·쉼표로 구분, 예: "감사 경험담", "병 인내")' },
-      source: { type: 'string', enum: ['monthly', 'mwb', 'lff'], description: '출처로 좁히기: monthly(월간 JW 방송), mwb(집회 교재 동영상), lff(「행복한 삶」 책 동영상)' },
+      source: {
+        type: 'string',
+        description:
+          '출처로 좁히기: monthly(월간 JW 방송), talks(JW 방송 연설), morning(아침 숭배), convention(대회), interviews(인터뷰와 경험담), ' +
+          'teen(청소년), family(가족), bjf(여호와의 친구가 되세요), biblebooks(성경 책 소개), bibledrama(성경 드라마), mwb(집회 교재 동영상), lff(「행복한 삶」 책 동영상)',
+      },
+      tags: { type: 'string', description: '태그로 거르기 — 모두 맞는 동영상만 (쉼표 구분, 예: "청소년, 용기"). 목록은 illustration_tag_list' },
+      people: { type: 'string', description: '성경 인물·나라로 거르기 (예: "다윗")' },
       experience_only: { type: 'boolean', description: '경험담·인터뷰 구간만 (기본 false)', default: false },
       since: { type: 'string', description: '이 날짜 이후 게시분만 (YYYY-MM-DD 또는 YYYY-MM)' },
       limit: { type: 'number', description: '돌려줄 후보 수 (기본 8, 최대 20)', default: 8 },
       langwritten: { type: 'string', description: '언어 코드 (기본 "KO")', default: 'KO' },
     },
-    required: ['query'],
+    required: [],
   },
 };
 
@@ -257,7 +287,7 @@ export async function handleVideoTools(request) {
     try {
       const rows = searchVideos(db, args);
       const total = db.prepare('SELECT COUNT(*) AS n FROM videos').get().n;
-      return { content: [{ type: 'text', text: renderVideoResults(rows, { query: args.query, total }) }] };
+      return { content: [{ type: 'text', text: renderVideoResults(rows, { query: args.query, tags: args.tags, people: args.people, total }) }] };
     } finally {
       db.close();
     }

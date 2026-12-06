@@ -8,9 +8,9 @@
  *   1. 연구용 「파수대」 새 호 (build-illustration-index.js, 최근 90일 ~ 앞으로 90일)
  *   2. 배부용 「파수대」·「깨어라!」 새 호 (build-library-index.js, 작년·올해)
  *   2b. 「생활과 봉사 집회 교재」 새 주 (build-extra-index.js --pub mwb, 최근 90일 ~ 앞으로 90일)
- *   3. 새 동영상 — 월간 방송·「행복한 삶」·집회 교재 (build-video-index.js, 최근 60일)
+ *   3. 새 동영상 — 월간 방송·연설·아침 숭배·대회·인터뷰·청소년·가족·성경 등 분류와 집회 교재 (build-video-index.js, 월간 방송·집회 교재는 최근 60일, 분류는 새 동영상만)
  *   3b. 「색인」 주제 목록(build-pub-index.js, 요청 20번 남짓 — 색인이 갱신되면 새 주제가 들어온다)
- *   4. 로컬 LLM 요약·태그 — 비어 있는 행만 (enrich-illustrations.js, tag-illustrations.js, enrich-videos.js)
+ *   4. 로컬 LLM 요약·태그 — 비어 있는 행만 (enrich-illustrations.js, tag-illustrations.js, enrich-videos.js, tag-videos.js)
  *   5. 결과를 data/index-report.json 에 남긴다 → /api/dash/summary 가 대시보드에 보여 준다.
  *
  * 수집 단계는 이미 받은 문서·동영상을 건너뛰므로 다시 돌려도 안전하다.
@@ -65,6 +65,7 @@ const STEPS = [
   ['삽화 요약', 'scripts/enrich-illustrations.js', []],
   ['삽화 태그', 'scripts/tag-illustrations.js', []],
   ['동영상 요약', 'scripts/enrich-videos.js', []],
+  ['동영상 태그', 'scripts/tag-videos.js', []],
 ];
 
 function main() {
