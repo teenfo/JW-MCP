@@ -70,6 +70,52 @@ test('그림마다 주소·설명·제목·면·소제목·항·성구를 뽑는
   assert.match(c.para_text, /^15\./, '항 참조가 없으면 바로 앞 항을 맥락으로');
 });
 
+test('그림이 속한 소제목 단락 전문을 모은다', () => {
+  const [a, b, c] = parseFigures(HTML).figures;
+  assert.equal(a.section_heading, '놀라운 증가');
+  assert.equal(a.section_paras, '3');
+  assert.match(a.section_text, /^\[놀라운 증가\]\n3\. 1914년/);
+  assert.doesNotMatch(a.section_text, /첫째 항/, '다른 단락은 넣지 않는다');
+
+  assert.equal(b.section_heading, '사랑');
+  assert.equal(b.section_paras, '14-15');
+  assert.match(b.section_text, /14\. 사랑을 나타냅니다\.\n15\. 서로 돕습니다/);
+
+  assert.match(c.section_text, /^\[네모 상자\] 기도하는 법/, '상자 그림은 상자 글이 먼저');
+  assert.match(c.section_text, /\[사랑\]/, '상자가 놓인 단락도 함께');
+});
+
+test('항 참조가 두 단락에 걸치면 두 단락을, 소제목 바로 밑 그림은 앞뒤 단락을 모은다', () => {
+  const html = `<article class="docId-1 pub-w"><h1>t</h1>
+<h2>가</h2><p><span class="parNum" data-pnum="1">1</span> 하나.</p><p><span class="parNum" data-pnum="2">2</span> 둘.</p>
+<h2>나</h2>
+<figure><img src="/ko/wol/mp/x/1" alt="앞뒤"></figure>
+<p><span class="parNum" data-pnum="3">3</span> 셋.</p>
+<figure><img src="/ko/wol/mp/x/2" alt="걸침"><figcaption><p>예 (2, 3항 참조)</p></figcaption></figure>
+<h2>다</h2><p><span class="parNum" data-pnum="4">4</span> 넷.</p></article>`;
+  const [x, y] = parseFigures(html).figures;
+  assert.equal(x.section_heading, '가 / 나');
+  assert.equal(x.section_paras, '1-3');
+  assert.equal(y.section_heading, '가 / 나');
+  assert.doesNotMatch(y.section_text, /넷/);
+});
+
+test('옛 DB 에 소제목 단락 열을 붙인다', async () => {
+  const { openIndex } = await import('../src/tools/illustration-index.js');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const file = `${mkdtempSync(`${tmpdir()}/illus-`)}/old.db`;
+  const old = new Database(file);
+  const oldSchema = SCHEMA.replace(/\s+section_\w+\s+TEXT,[^\n]*\n/g, '\n');
+  assert.doesNotMatch(oldSchema, /section_/);
+  old.exec(oldSchema);
+  old.close();
+  const db = openIndex(file, { readonly: false });
+  const cols = db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name);
+  assert.ok(['section_heading', 'section_paras', 'section_text', 'section_summary'].every((c) => cols.includes(c)));
+  db.close();
+});
+
 test('검색어를 나눈다', () => {
   assert.deepEqual(splitTerms('감사 기도, 가족'), ['감사', '기도', '가족']);
 });

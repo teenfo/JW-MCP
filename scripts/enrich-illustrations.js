@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 삽화 색인 보강 — 로컬 LLM 으로 그림마다 2문장 요약과 주제어를 만든다.
+ * 삽화 색인 보강 — 로컬 LLM 으로 그림마다 2문장 요약, 소제목 단락 요점, 주제어를 만든다.
  *
  *   LLMGW_URL=http://127.0.0.1:8603 LLMGW_TOKEN=… node scripts/enrich-illustrations.js [--db …] [--limit 50]
  *   OLLAMA_URL=http://맥:11434 OLLAMA_MODEL=qwen4:35b-a3b node scripts/enrich-illustrations.js
@@ -31,10 +31,12 @@ function prompt(r) {
     r.heading ? `소제목: ${r.heading}` : null,
     r.caption ? `그림 제목: ${r.caption}` : null,
     r.alt ? `그림 설명: ${r.alt}` : null,
-    r.para_text ? `관련 항: ${r.para_text}` : null,
+    r.para_refs ? `그림이 가리키는 항: ${r.para_refs}항` : null,
+    r.section_text ? `\n그림이 속한 소제목 단락 전문:\n${r.section_text}` : r.para_text ? `관련 항: ${r.para_text}` : null,
     '',
     '다음 JSON 을 만들어라.',
-    '{"summary": "이 그림이 무엇을 보여 주고 어떤 교훈과 연결되는지 한국어 2문장",',
+    '{"summary": "이 그림이 무엇을 보여 주고 단락의 어떤 교훈과 연결되는지 한국어 2문장",',
+    r.section_text ? ' "section_summary": "소제목 단락 전체의 요점 — 무엇을 가르치고 어떤 성구·예·적용을 드는지 한국어 2~3문장",' : null,
     ' "keywords": ["연설에서 이 그림을 찾을 때 쓸 한국어 주제어 6~10개 — 성경 인물·장면·덕목·상황(예: 청소년, 가족 숭배, 병, 박해)"]}',
   ]
     .filter((l) => l !== null)
@@ -85,16 +87,22 @@ function parseJson(text) {
     .filter(Boolean)
     .slice(0, 12);
   if (!summary) throw new Error('summary 비어 있음');
-  return { summary, keywords: keywords.join(', ') };
+  const sectionSummary = String(j.section_summary || '').trim() || null;
+  return { summary, sectionSummary, keywords: keywords.join(', ') };
 }
 
 async function main() {
   const t0 = Date.now();
   const db = openIndex(DB_PATH, { readonly: false });
   const rows = REDO_FOREIGN
-    ? db.prepare('SELECT * FROM illustrations WHERE summary IS NOT NULL ORDER BY id').all().filter((r) => hasForeignScript(r.summary) || hasForeignScript(r.keywords)).slice(0, LIMIT)
-    : db.prepare('SELECT * FROM illustrations WHERE summary IS NULL ORDER BY id LIMIT ?').all(LIMIT);
-  const update = db.prepare('UPDATE illustrations SET summary = ?, keywords = ?, enriched_model = ? WHERE id = ?');
+    ? db.prepare('SELECT * FROM illustrations WHERE summary IS NOT NULL ORDER BY id').all().filter((r) => hasForeignScript(r.summary) || hasForeignScript(r.keywords) || hasForeignScript(r.section_summary)).slice(0, LIMIT)
+    : db
+        .prepare(
+          // 요약이 없거나, 소제목 단락은 모았는데 단락 요약이 아직 없는 행(단락 맥락으로 그림 요약·주제어도 다시 만든다).
+          'SELECT * FROM illustrations WHERE summary IS NULL OR (section_text IS NOT NULL AND section_summary IS NULL) ORDER BY id LIMIT ?',
+        )
+        .all(LIMIT);
+  const update = db.prepare('UPDATE illustrations SET summary = ?, section_summary = ?, keywords = ?, enriched_model = ? WHERE id = ?');
   let ok = 0;
   let failed = 0;
   let tokens = 0;
@@ -106,17 +114,18 @@ async function main() {
         out = await generate(prompt(r) + (attempt ? '\n\n주의: 한글로만 쓴다. 한자·영어 낱말을 섞지 않는다.' : ''));
         tokens += out.tokens || 0;
         parsed = parseJson(out.text);
-        if (!hasForeignScript(parsed.summary) && !hasForeignScript(parsed.keywords)) break;
+        if (!hasForeignScript(parsed.summary) && !hasForeignScript(parsed.keywords) && !hasForeignScript(parsed.sectionSummary)) break;
       }
       // 세 번 다 섞이면 섞인 주제어만 빼고, 요약이 섞였으면 비워 둔다(도구는 그림 설명을 보여 준다).
       const keywords = parsed.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
       const summary = hasForeignScript(parsed.summary) ? null : parsed.summary;
-      if (!summary) {
-        // 비운 채로 저장한다(섞인 옛 요약이 남지 않게). 다음 보통 실행 때 다시 시도된다.
-        update.run(null, keywords || null, out.model, r.id);
-        throw new Error('요약에 한자·영어가 섞여 비워 둠');
+      const sectionSummary = hasForeignScript(parsed.sectionSummary) ? null : parsed.sectionSummary;
+      if (!summary || (r.section_text && !sectionSummary)) {
+        // 섞인 부분만 비우고 저장한다(섞인 옛 요약이 남지 않게). 다음 보통 실행 때 다시 시도된다.
+        update.run(summary, sectionSummary, keywords || null, out.model, r.id);
+        throw new Error('요약에 한자·영어가 섞였거나 비어 비워 둠');
       }
-      update.run(summary, keywords, out.model, r.id);
+      update.run(summary, sectionSummary, keywords, out.model, r.id);
       ok++;
       if (ok % 10 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
     } catch (e) {

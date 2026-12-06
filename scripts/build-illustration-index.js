@@ -12,6 +12,8 @@
  *      반드시 링크를 따라간다.
  *   3. parseFigures 로 그림을 뽑아 넣는다. 이미 받은 문서(sources)는 건너뛴다 — 다시 돌려도
  *      새 호만 받는다(매월 예약 실행용).
+ *   4. 그림마다 그림이 속한 소제목 단락 전문(section_text)도 넣는다 — LLM 단락 요약의 입력.
+ *      이미 색인한 문서에 채울 때는 --refresh-sections 1.
  *
  * 모든 요청은 safeFetch(허용 호스트 jw.org·jw-cdn.org)를 거친다. 요청 사이 0.7초 쉰다.
  */
@@ -85,7 +87,43 @@ function issueFromWeek(week) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+/**
+ * --refresh-sections 1: 이미 색인한 문서를 다시 받아 소제목 단락(section_*) 열만 채운다.
+ * 다른 열·LLM 요약은 건드리지 않는다. 단락 글이 바뀐 그림은 section_summary 를 비워 다시 요약되게 한다.
+ */
+async function refreshSections() {
+  const t0 = Date.now();
+  const db = openIndex(DB_PATH, { readonly: false });
+  const docs = db.prepare('SELECT DISTINCT docid, doc_url FROM illustrations WHERE lang = ? ORDER BY docid').all(lang.code);
+  const upd = db.prepare(`UPDATE illustrations SET section_heading = @section_heading, section_paras = @section_paras,
+      section_text = @section_text,
+      section_summary = CASE WHEN section_text IS @section_text THEN section_summary ELSE NULL END
+    WHERE docid = @docid AND img_src = @img_src AND lang = @lang`);
+  let n = 0;
+  for (const d of docs) {
+    try {
+      const html = await load(d.doc_url);
+      if (!html) {
+        console.error(`  ${d.docid}: 404`);
+        continue;
+      }
+      const parsed = parseFigures(html, { langCode: lang.code });
+      const tx = db.transaction(() => {
+        for (const f of parsed.figures) n += upd.run({ ...f, docid: d.docid, lang: lang.code }).changes;
+      });
+      tx();
+      console.log(`  ${d.docid} 「${parsed.title}」 그림 ${parsed.figures.length}`);
+    } catch (err) {
+      console.error(`  ${d.docid}: ${err.message}`);
+    }
+  }
+  const filled = db.prepare('SELECT COUNT(*) AS n FROM illustrations WHERE section_text IS NOT NULL').get().n;
+  db.close();
+  console.log(`\n완료: 문서 ${docs.length}개, 갱신 ${n}행, 단락 채움 ${filled}행, 요청 ${requests}회, ${Math.round((Date.now() - t0) / 1000)}초`);
+}
+
 async function main() {
+  if (args['refresh-sections']) return refreshSections();
   const t0 = Date.now();
   const db = openIndex(DB_PATH, { readonly: false });
   // 문서 번호는 언어판끼리 같으므로 받은 목록은 언어별로 본다.
@@ -106,9 +144,11 @@ async function main() {
 
   const insert = db.prepare(`INSERT OR IGNORE INTO illustrations
     (img_src, img_small_src, lang, pub_symbol, pub_label, issue, docid, doc_url, article_title, study_week, page,
-     heading, in_box, alt, caption, para_refs, para_text, scriptures, scripture_keys, width, height)
+     heading, in_box, alt, caption, para_refs, para_text, section_heading, section_paras, section_text,
+     scriptures, scripture_keys, width, height)
     VALUES (@img_src, @img_small_src, @lang, @pub_symbol, @pub_label, @issue, @docid, @doc_url, @article_title, @study_week, @page,
-     @heading, @in_box, @alt, @caption, @para_refs, @para_text, @scriptures, @scripture_keys, @width, @height)`);
+     @heading, @in_box, @alt, @caption, @para_refs, @para_text, @section_heading, @section_paras, @section_text,
+     @scriptures, @scripture_keys, @width, @height)`);
   const insertSourceStmt = db.prepare(`INSERT OR REPLACE INTO sources (docid, lang, pub_symbol, pub_label, issue, title, figures)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
   const insertSource = { run: (docid, ...rest) => insertSourceStmt.run(docid, lang.code, ...rest) };

@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS illustrations (
   caption        TEXT,
   para_refs      TEXT,                   -- "3" / "14,15"
   para_text      TEXT,                   -- 참조 항 본문 앞부분(맥락용)
+  section_heading TEXT,                  -- 그림이 속한 소제목 단락(둘 이상이면 " / ", 첫 소제목 앞은 "도입")
+  section_paras  TEXT,                   -- 그 단락의 항 번호 "3-7"
+  section_text   TEXT,                   -- 소제목 단락 전문(LLM 요약 입력용, 검색엔 쓰지 않음)
+  section_summary TEXT,                  -- 로컬 LLM: 소제목 단락 요점 2~3문장
   scriptures     TEXT,                   -- 참조 항의 성구 인용(표시용)
   scripture_keys TEXT,                   -- " 19:23 45:1 " (책번호:장, 검색용)
   width          INTEGER,
@@ -132,6 +136,19 @@ function refLabel(ref, langCode) {
   return ref.chapter ? `${name} ${ref.chapter}${ref.verses ? `:${ref.verses}` : ''}` : name;
 }
 
+/** [3,4,5,7] → "3-5, 7" */
+function paraRange(nums) {
+  const xs = [...new Set(nums)].sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i < xs.length; i++) {
+    let j = i;
+    while (j + 1 < xs.length && xs[j + 1] === xs[j] + 1) j++;
+    out.push(i === j ? `${xs[i]}` : `${xs[i]}-${xs[j]}`);
+    i = j;
+  }
+  return out.join(', ');
+}
+
 /**
  * 문서 HTML 에서 그림을 뽑는다.
  *
@@ -162,6 +179,9 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
   let heading = null;
   let lastPara = null;
   const figures = [];
+  // 소제목 단락: 첫 소제목 앞(도입)이 0번. 항 → 단락 번호.
+  const sections = [{ heading: null, paras: [] }];
+  const paraSection = new Map();
 
   article.find('span.pageNum, h2, h3, p, figure').each((_, node) => {
     const $n = $(node);
@@ -171,12 +191,24 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
       return;
     }
     if ($n.is('h2, h3')) {
-      if (!$n.closest('.boxSupplement').length && !$n.closest('header').length) heading = clean($n.text()) || heading;
+      if (!$n.closest('.boxSupplement').length && !$n.closest('header').length) {
+        const h = clean($n.text());
+        if (h) {
+          heading = h;
+          sections.push({ heading: h, paras: [] });
+        }
+      }
       return;
     }
     if ($n.is('p')) {
       const pnum = $n.find('span.parNum').attr('data-pnum');
-      if (pnum && !$n.closest('.boxSupplement').length) lastPara = parseInt(pnum, 10);
+      if (pnum && !$n.closest('.boxSupplement').length) {
+        lastPara = parseInt(pnum, 10);
+        if (!paraSection.has(lastPara)) {
+          paraSection.set(lastPara, sections.length - 1);
+          sections[sections.length - 1].paras.push(lastPara);
+        }
+      }
       return;
     }
 
@@ -195,6 +227,13 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
     const scr = ctxParas.flatMap((n) => paragraphs.get(n).refs);
     const keys = new Set();
     for (const r of scr) if (r.book && r.chapter) keys.add(`${r.book}:${r.chapter}`);
+    // 그림이 속한 소제목 단락. 항 참조가 있으면 그 항들의 단락, 없으면 그림 앞뒤 단락
+    // (바로 앞 항의 단락 + 그림이 놓인 단락 — 소제목 바로 밑 그림은 뒤 단락을 설명한다).
+    // 단락의 항은 문서를 다 훑은 뒤에야 다 모이므로 번호만 적어 두고 나중에 채운다.
+    const secIdx = refs.length
+      ? refs.filter((n) => paraSection.has(n)).map((n) => paraSection.get(n))
+      : [lastPara != null ? paraSection.get(lastPara) : null, sections.length - 1];
+    const boxText = box.length ? clean(box.text()).slice(0, 2500) : null;
 
     figures.push({
       img_src: src,
@@ -210,8 +249,25 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
       scripture_keys: keys.size ? ` ${[...keys].join(' ')} ` : null,
       width: parseInt(img.attr('width'), 10) || null,
       height: parseInt(img.attr('height'), 10) || null,
+      _sec: [...new Set(secIdx.filter((i) => i != null))].sort((x, y) => x - y),
+      _box: boxText,
     });
   });
+
+  // 소제목 단락 전문을 채운다.
+  const SECTION_MAX = 6000;
+  for (const f of figures) {
+    const secs = f._sec.map((i) => sections[i]).filter((sec) => sec.paras.length);
+    const parts = secs.map((sec) =>
+      [`[${sec.heading || '도입'}]`, ...sec.paras.map((n) => `${n}. ${paragraphs.get(n)?.text || ''}`)].join('\n'),
+    );
+    if (f._box) parts.unshift(`[네모 상자] ${f._box}`);
+    f.section_heading = secs.length ? secs.map((sec) => sec.heading || '도입').join(' / ') : null;
+    f.section_paras = secs.length ? paraRange(secs.flatMap((sec) => sec.paras)) : null;
+    f.section_text = parts.length ? parts.join('\n\n').slice(0, SECTION_MAX) : null;
+    delete f._sec;
+    delete f._box;
+  }
 
   // 같은 그림이 한 문서에 두 번(본문·상자) 실리면 하나만.
   const seen = new Set();
@@ -244,6 +300,11 @@ export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = 
                DROP TABLE sources_v1;`);
     }
     db.exec(SCHEMA);
+    // 소제목 단락 열(2026-12-06 추가)이 없는 옛 DB 에 열을 붙인다.
+    const icols = new Set(db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name));
+    for (const c of ['section_heading', 'section_paras', 'section_text', 'section_summary']) {
+      if (!icols.has(c)) db.exec(`ALTER TABLE illustrations ADD COLUMN ${c} TEXT`);
+    }
   }
   return db;
 }
@@ -258,7 +319,9 @@ const FIELD_WEIGHTS = [
   ['caption', 4],
   ['alt', 3],
   ['summary', 3],
+  ['section_summary', 2],
   ['heading', 2],
+  ['section_heading', 1],
   ['article_title', 2],
   ['para_text', 1],
 ];
@@ -355,6 +418,7 @@ export function renderResults(rows, { query, scripture, total }) {
     if (r.heading) out.push(`- 소제목: ${r.heading}${r.in_box ? ' (네모 상자)' : ''}`);
     if (r.alt) out.push(`- 그림 설명: ${r.alt}`);
     if (r.summary) out.push(`- 요약: ${r.summary}`);
+    if (r.section_summary) out.push(`- 소제목 단락(${r.section_heading || ''}${r.section_paras ? `, ${r.section_paras}항` : ''}) 요점: ${r.section_summary}`);
     if (r.keywords) out.push(`- 주제어: ${r.keywords}`);
     if (r.para_refs) out.push(`- 관련 항: ${r.para_refs}항`);
     if (r.scriptures) out.push(`- 관련 성구: ${r.scriptures}`);
