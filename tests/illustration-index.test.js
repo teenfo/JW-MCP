@@ -229,3 +229,21 @@ test('첫 판 sources(언어 열 없음)를 언어별 키로 옮기고 data 폴�
   fresh.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+// ── 전수 점검(2026-12-06)에서 찾은 섞임을 코드로 막는 장치 ──
+import { groundPeople, hasForeignScript as hfs } from '../src/tools/illustration-index.js';
+
+test('인물: 그림 설명·제목에 없는 이름은 뺀다', () => {
+  const r = { alt: '요나단이 사울 앞에서 다윗을 변호합니다.', article_title: '존중심' };
+  assert.deepEqual(groundPeople(r, ['요나단', '사울', '한나', '바울']), ['요나단', '사울']);
+});
+
+test('인물: 그림 설명이 비면 그림이 가리키는 항에 나오는 이름은 남긴다', () => {
+  const r = { caption: '여호와께서는 자신의 친구들을 잊지 않으십니다 (8-9항 참조)', para_text: '아브라함과 다윗과 한나는…', section_text: '… 바울 …' };
+  assert.deepEqual(groundPeople(r, ['아브라함', '다윗', '한나', '바울']), ['아브라함', '다윗', '한나']);
+});
+
+test('외국 문자: 베트남 문자가 섞인 낱말을 잡는다', () => {
+  assert.equal(hfs('cảnh계하는 내용'), true);
+  assert.equal(hfs('경계하는 내용'), false);
+});

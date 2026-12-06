@@ -598,5 +598,21 @@ export async function handleIllustrationTools(request) {
 export function hasForeignScript(text) {
   const s = String(text || '');
   if (/[぀-ヿ一-鿿豈-﫿]/.test(s)) return true;
+  // 베트남어 등 악센트 붙은 라틴 문자 — gemma 가 "cảnh계" 처럼 섞은 적이 있다(전수 점검 2026-12-06, id 142).
+  if (/[\u00c0-\u024f\u1e00-\u1eff]/.test(s)) return true;
   return /\b[a-z]{3,}\b/.test(s);
+}
+
+/**
+ * 인물·장소는 그림 설명·그림 제목·기사 제목·그림이 가리키는 항에 실제로 나오는 이름만 남긴다.
+ * 프롬프트로도 막지만 모델이 소제목 단락의 다른 그림 인물을 넣는 일이 있어(전수 점검 2026-12-06: 인물 오류 8건)
+ * 코드로 한 번 더 거른다. 가리키는 항을 넣는 까닭: 그림 설명이 비고 제목만 있는 그림(예: id 237 "8-9항 참조",
+ * 아브라함·다윗·한나)은 이름이 그 항에만 나온다.
+ *
+ * 주제어에는 같은 거르기를 하지 않는다 — 점검을 마친 DB에 시험해 보니 맞는 주제어(겸손·선교 봉사 등)까지
+ * 17%를 지워 버렸다(2026-12-06). 주제어 섞임은 프롬프트 규칙으로만 막는다.
+ */
+export function groundPeople(r, people) {
+  const src = [r.alt, r.caption, r.article_title, r.para_text].map((v) => String(v || '')).join('\n');
+  return (people || []).map((p) => String(p || '').trim()).filter((p) => p && src.includes(p));
 }

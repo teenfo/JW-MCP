@@ -11,7 +11,7 @@
  * - 목록에 없는 태그는 버리고(normalizeTag), 다 버려지면 한 번 더 묻는다.
  */
 
-import { openIndex, illustrationsDbPath, hasForeignScript } from '../src/tools/illustration-index.js';
+import { openIndex, illustrationsDbPath, hasForeignScript, groundPeople } from '../src/tools/illustration-index.js';
 import { vocabularyPrompt, encodeTags, encodePeople } from '../src/tools/illustration-tags.js';
 
 const args = Object.fromEntries(
@@ -60,14 +60,15 @@ async function generate(text) {
   return j.response;
 }
 
-function parse(text) {
+function parse(text, r) {
   const m = String(text).match(/\{[\s\S]*\}/);
   if (!m) throw new Error(`JSON 없음: ${String(text).slice(0, 120)}`);
   const j = JSON.parse(m[0]);
   const list = (v) => (Array.isArray(v) ? v : String(v || '').split(','));
   return {
     tags: encodeTags(list(j.tags)),
-    people: encodePeople(list(j.people).filter((p) => !hasForeignScript(p))),
+    // 그림 설명·제목에 없는 이름(단락의 다른 인물)은 코드로 한 번 더 뺀다(groundPeople 주석 참고).
+    people: encodePeople(groundPeople(r, list(j.people)).filter((p) => !hasForeignScript(p))),
   };
 }
 
@@ -84,7 +85,7 @@ async function main() {
     try {
       let out = null;
       for (let attempt = 0; attempt < 2 && !out?.tags; attempt++) {
-        out = parse(await generate(tagPrompt(r) + (attempt ? '\n\n주의: 태그는 위 목록의 글자 그대로만 쓴다.' : '')));
+        out = parse(await generate(tagPrompt(r) + (attempt ? '\n\n주의: 태그는 위 목록의 글자 그대로만 쓴다.' : '')), r);
       }
       if (!out.tags) throw new Error('목록 태그를 하나도 고르지 못함');
       update.run(out.tags, out.people, r.id);
