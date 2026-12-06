@@ -234,9 +234,8 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
     // 그림이 속한 소제목 단락. 항 참조가 있으면 그 항들의 단락, 없으면 그림 앞뒤 단락
     // (바로 앞 항의 단락 + 그림이 놓인 단락 — 소제목 바로 밑 그림은 뒤 단락을 설명한다).
     // 단락의 항은 문서를 다 훑은 뒤에야 다 모이므로 번호만 적어 두고 나중에 채운다.
-    const secIdx = refs.length
-      ? refs.filter((n) => paraSection.has(n)).map((n) => paraSection.get(n))
-      : [lastPara != null ? paraSection.get(lastPara) : null, sections.length - 1];
+    // 그림 제목이 아직 나오지 않은 뒤쪽 항을 가리킬 수도 있으니 항 번호는 그대로 두고 나중에 단락으로 바꾼다.
+    const secIdx = refs.length ? null : [lastPara != null ? paraSection.get(lastPara) : null, sections.length - 1];
     const boxText = box.length ? clean(box.text()).slice(0, 2500) : null;
 
     figures.push({
@@ -253,7 +252,8 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
       scripture_keys: keys.size ? ` ${[...keys].join(' ')} ` : null,
       width: parseInt(img.attr('width'), 10) || null,
       height: parseInt(img.attr('height'), 10) || null,
-      _sec: [...new Set(secIdx.filter((i) => i != null))].sort((x, y) => x - y),
+      _refs: refs,
+      _sec: secIdx,
       _box: boxText,
     });
   });
@@ -261,7 +261,10 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
   // 소제목 단락 전문을 채운다.
   const SECTION_MAX = 6000;
   for (const f of figures) {
-    const secs = f._sec.map((i) => sections[i]).filter((sec) => sec.paras.length || sec.free.length);
+    const idx = f._sec || f._refs.filter((n) => paraSection.has(n)).map((n) => paraSection.get(n));
+    const secs = [...new Set(idx.filter((i) => i != null))]
+      .sort((x, y) => x - y)
+      .map((i) => sections[i]).filter((sec) => sec.paras.length || sec.free.length);
     const parts = secs.map((sec) =>
       [
         `[${sec.heading || '도입'}]`,
@@ -273,6 +276,7 @@ export function parseFigures(html, { langCode = 'KO' } = {}) {
     f.section_paras = secs.some((sec) => sec.paras.length) ? paraRange(secs.flatMap((sec) => sec.paras)) : null;
     f.section_text = parts.length ? parts.join('\n\n').slice(0, SECTION_MAX) : null;
     delete f._sec;
+    delete f._refs;
     delete f._box;
   }
 
@@ -349,8 +353,19 @@ export function scriptureKey(scripture, langCode = 'KO') {
   return ` ${book}:${parseInt(m[2], 10)} `;
 }
 
+/** 읽기 전용으로 연 옛 DB 에는 새 열(section_*)이 없을 수 있다 — 있는 열만 검색한다. */
+const columnCache = new WeakMap();
+function fieldWeights(db) {
+  if (!columnCache.has(db)) {
+    const cols = new Set(db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name));
+    columnCache.set(db, FIELD_WEIGHTS.filter(([col]) => cols.has(col)));
+  }
+  return columnCache.get(db);
+}
+
 export function searchIllustrations(db, { query, scripture, pub, since, limit = 8, langwritten = 'KO' } = {}) {
   const terms = splitTerms(query);
+  const weights = fieldWeights(db);
   const where = [];
   const params = [];
   let score = '0';
@@ -360,7 +375,7 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
     const parts = [];
     for (const t of terms) {
       const like = `%${t.replace(/[%_]/g, '')}%`;
-      for (const [col, w] of FIELD_WEIGHTS) {
+      for (const [col, w] of weights) {
         parts.push(`(CASE WHEN ${col} LIKE ? THEN ${w} ELSE 0 END)`);
         params.push(like);
       }
@@ -374,7 +389,7 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
     matched = terms
       .map((t) => {
         const like = `%${t.replace(/[%_]/g, '')}%`;
-        const cols = FIELD_WEIGHTS.map(([col]) => `${col} LIKE ?`);
+        const cols = weights.map(([col]) => `${col} LIKE ?`);
         for (let i = 0; i < cols.length; i++) matchedParams.push(like);
         return `(CASE WHEN ${cols.join(' OR ')} THEN 1 ELSE 0 END)`;
       })

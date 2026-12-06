@@ -113,6 +113,24 @@ test('번호 항이 없는 기사(체험기)는 단락의 번호 없는 본문�
   assert.equal(f.section_text, '[어려운 때가 오다]\n금지령이 내려졌습니다.\n주말마다 방문했습니다.');
 });
 
+test('그림 제목이 뒤쪽 항을 가리켜도 그 단락을 모은다', () => {
+  const html = `<article class="docId-3 pub-w"><h1>t</h1>
+<h2>가</h2><p><span class="parNum" data-pnum="1">1</span> 하나.</p>
+<figure><img src="/ko/wol/mp/x/5" alt="앞서 나온 그림"><figcaption><p>예 (2, 3항 참조)</p></figcaption></figure>
+<p><span class="parNum" data-pnum="2">2</span> 둘.</p>
+<h2>나</h2><p><span class="parNum" data-pnum="3">3</span> 셋.</p></article>`;
+  const [f] = parseFigures(html).figures;
+  assert.equal(f.section_heading, '가 / 나');
+  assert.equal(f.section_paras, '1-3');
+});
+
+test('새 열이 없는 옛 DB(읽기 전용)에서도 검색된다', () => {
+  const db = new Database(':memory:');
+  db.exec(SCHEMA.replace(/\s+section_\w+\s+TEXT,[^\n]*\n/g, '\n'));
+  db.prepare(`INSERT INTO illustrations (img_src, docid, doc_url, alt, keywords) VALUES ('/a', 1, 'u', '기도하는 가족', '기도')`).run();
+  assert.equal(searchIllustrations(db, { query: '기도 가족' })[0].img_src, '/a');
+});
+
 test('옛 DB 에 소제목 단락 열을 붙인다', async () => {
   const { openIndex } = await import('../src/tools/illustration-index.js');
   const { mkdtempSync } = await import('node:fs');
