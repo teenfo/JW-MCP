@@ -16,6 +16,7 @@
 import { openIndex, splitTerms } from '../tools/illustration-index.js';
 import { openVideoIndex, fmtTime } from '../tools/video-index.js';
 import { decodeTags, TAG_AXES } from '../tools/illustration-tags.js';
+import { safeFetch } from '../tools/safe-fetch.js';
 
 const WOL_HOST = 'https://wol.jw.org';
 const abs = (u) => (u ? (u.startsWith('http') ? u : `${WOL_HOST}${u}`) : null);
@@ -218,4 +219,33 @@ export function videoSegments(id, { q } = {}, { dbPath } = {}) {
       }));
     return { ok: true, video: v, segments: segs };
   });
+}
+
+/**
+ * 삽화 그림 바이트 — 대시보드가 wol.jw.org 그림을 브라우저에서 바로 못 여는 경우가 있어
+ * (2026-12-06 휴대폰에서 전부 깨짐, 같은 주소가 서버·데스크톱 브라우저에서는 열림)
+ * 서버가 받아 넘겨준다. 주소는 DB 에 저장된 wol 경로만 쓰고(요청 값으로 주소를 받지
+ * 않는다), 외부 요청은 safeFetch(허용 호스트) 하나로만 간다.
+ * size=small 은 WOL 의 60px 썸네일이라 목록에는 full 을 쓴다.
+ */
+const imageCache = new Map(); // 그림 주소 → { type, buf } — 최근 200장(약 20MB)
+const IMAGE_CACHE_MAX = 200;
+export async function illustrationImage(id, { size = 'full' } = {}, { dbPath, fetcher = safeFetch } = {}) {
+  const row = withDb(() => openIndex(dbPath), (db) => ({ ok: true, row: db.prepare('SELECT img_src, img_small_src FROM illustrations WHERE id = ?').get(Number(id)) }));
+  const src = size === 'small' ? row.row?.img_small_src || row.row?.img_src : row.row?.img_src;
+  if (!src) return { ok: false, status: 404, error: 'not_found' };
+  // 캐시 열쇠는 그림 주소 — 월간 갱신으로 DB 가 바뀌어 id 가 달라져도 엉뚱한 그림이 나오지 않게.
+  if (imageCache.has(src)) {
+    const hit = imageCache.get(src);
+    imageCache.delete(src);
+    imageCache.set(src, hit);
+    return { ok: true, ...hit };
+  }
+  const res = await fetcher(abs(src));
+  const type = String(res.headers.get('content-type') || '');
+  if (!res.ok || !type.startsWith('image/')) return { ok: false, status: 502, error: `upstream ${res.status}` };
+  const buf = Buffer.from(await res.arrayBuffer());
+  imageCache.set(src, { type, buf });
+  if (imageCache.size > IMAGE_CACHE_MAX) imageCache.delete(imageCache.keys().next().value);
+  return { ok: true, type, buf };
 }
