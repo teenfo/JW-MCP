@@ -59,6 +59,9 @@ HOSUB_JW_TOKEN=<jw-mcp .env 의 JW_INTERNAL_TOKEN 과 같은 값>
 | GET | `/usage?days=N` | 일자별·도구별 사용량 |
 | GET | `/calls?limit=N` | 최근 도구 호출 로그 |
 | POST | `/users/{user_id}/status` | 사용자 승인 / 비활성화 |
+| GET | `/illustrations?q&tag&person&pub&issue&page&size` | 삽화 색인 목록 (12절) |
+| GET | `/videos?q&source&experience&page&size` | 동영상 색인 목록 (12절) |
+| GET | `/videos/{id}/segments?q` | 동영상 한 편의 구간 (12절) |
 
 `user_id` 형식은 `u_` + 24자리 소문자 hex → 정규식 `^u_[0-9a-f]{24}$`
 
@@ -379,3 +382,57 @@ hosub 의 `config/registry.yaml` 에 아래를 넣으면 기존 "서비스" 패�
 
 서버 쪽 구현은 `src/dash/api.js` 한 파일이다. 새 지표는 그 안의 `summary()` 에만
 추가하면 되고, 소비자 코드는 건드리지 않아도 된다.
+
+---
+
+## 12. 색인 목록 (조회 전용, 2026-12-06)
+
+삽화·동영상 색인을 사람이 넘겨 보는 화면용. MCP 검색 도구와 달리 점수를 매기지 않고
+**최신순 쪽 단위**로 준다. `q` 는 공백으로 나눈 낱말이 **모두** 들어 있어야 맞는다.
+`page` 는 1부터, `size` 기본 30·최대 100. 색인 DB 가 없으면 `available: false` 와 빈 목록.
+
+### `GET /illustrations`
+
+필터: `q`, `tag`(정해진 태그 하나), `person`(성경 인물·장소), `pub`(`w`·`wp`·`g` …), `issue`(접두: `2026`, `2026-10`).
+
+```jsonc
+{ "ok": true, "available": true, "total": 368, "page": 1, "size": 30,
+  "items": [{
+    "id": 12, "image": "https://wol.jw.org/…(작은 그림)", "image_full": "https://wol.jw.org/…",
+    "pub": "w", "pub_label": "「파수대」(연구용) 2026년 10월호", "issue": "2026-10",
+    "article_title": "…", "article_url": "https://wol.jw.org/ko/wol/d/…", "study_week": "…", "page": 3,
+    "heading": "…", "caption": "…", "alt": "…", "paras": "3", "scriptures": "…",
+    "summary": "그림 요약 2문장", "section": { "heading": "…", "paras": "3-7", "summary": "단락 요점" },
+    "keywords": ["…"], "tags": ["기도"], "people": ["다윗"] }],
+  "facets": {                       // 필터와 무관한 전체 분포 — 선택지 그리기용
+    "pubs": [{ "pub": "w", "label": "…", "n": 268 }],
+    "years": [{ "year": "2026", "n": 120 }],
+    "tag_axes": [{ "axis": "대상", "tags": [{ "tag": "청소년", "n": 31 }] }],   // n>0 인 태그만
+    "people": [{ "name": "다윗", "n": 5 }] } }                                  // 많은 순 60개
+```
+
+그림 주소는 wol.jw.org 의 공개 이미지다 — 브라우저가 직접 불러온다.
+
+### `GET /videos`
+
+필터: `q`(제목·구간 요약·주제어·성구, **한 구간 안에서** 모든 낱말), `source`(`monthly`·`lff`·`mwb` …), `experience=1`(경험담·인터뷰 구간이 있는 것만).
+
+```jsonc
+{ "ok": true, "available": true, "total": 274, "page": 1, "size": 30,
+  "items": [{ "id": 3, "title": "…", "source": "monthly", "source_label": "월간 JW 방송",
+    "published": "2026-11-01", "duration": "1:02:10", "url": "https://www.jw.org/finder?…",
+    "segments": 6, "summarized": 6, "experiences": 2,
+    "hits": 1,                      // q·experience 가 있을 때 맞은 구간 수, 없으면 null
+    "summary": "첫 구간 요약" }],
+  "facets": { "sources": [{ "source": "monthly", "label": "월간 JW 방송", "n": 36 }] } }
+```
+
+### `GET /videos/{id}/segments`
+
+```jsonc
+{ "ok": true, "video": { "id": 3, "title": "…", "url": "…", "source_label": "…", "first_published": "…" },
+  "segments": [{ "seq": 0, "start": "0:00", "end": "9:40", "summary": "…", "keywords": ["…"],
+                 "scriptures": "…", "experience": false, "matched": true }] }
+```
+
+없는 id 는 404 `{ ok: false, error: "not_found" }`.

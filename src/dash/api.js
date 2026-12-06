@@ -29,6 +29,7 @@ import { getCurrentIssue, getCurrentWatchtowerIssue } from '../tools/rtf-utils.j
 import { allTools } from '../tools/registry.js';
 import { readFileSync } from 'node:fs';
 import { indexReportPath } from '../tools/illustration-index.js';
+import { listIllustrations, listVideos, videoSegments } from './index-lists.js';
 
 /** 월간 색인 갱신 보고서 — 없거나 깨졌으면 null */
 function readIndexReport() {
@@ -297,6 +298,17 @@ export function buildDashRouter({ stats, users, internalToken }) {
   router.get('/calls', (req, res) => {
     const limit = intParam(req.query.limit, 50, 1, 500);
     res.json({ ok: true, calls: stats.recentCalls(limit) });
+  });
+
+  // 색인 목록(조회 전용) — 대시보드에서 삽화·동영상 색인을 훑어보는 화면용(2026-12-06).
+  const q = (req) => ({ ...req.query, page: intParam(req.query.page, 1, 1, 10000), size: intParam(req.query.size, 30, 1, 100) });
+  router.get('/illustrations', (req, res) => res.json(listIllustrations(q(req))));
+  router.get('/videos', (req, res) => res.json(listVideos(q(req))));
+  router.get('/videos/:id/segments', (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: 'bad_id' });
+    const r = videoSegments(id, { q: req.query.q });
+    res.status(r.ok ? 200 : 404).json(r);
   });
 
   router.post('/users/:id/status', express.json({ limit: '8kb' }), (req, res) => {
