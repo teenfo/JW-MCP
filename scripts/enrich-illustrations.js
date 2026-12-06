@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * 삽화 색인 보강 — 로컬 LLM 으로 그림마다 2문장 요약, 소제목 단락 요점, 주제어를 만든다.
+ * 삽화 색인 보강 — 그림마다 요약(장면 문장은 그림 설명으로, 교훈 문장만 로컬 LLM), 소제목 단락 요점, 주제어를 만든다.
+ * 지어냄을 막는 장치는 src/tools/illustration-summary.js 머리 주석 참고.
  *
  *   LLMGW_URL=http://127.0.0.1:8603 LLMGW_TOKEN=… node scripts/enrich-illustrations.js [--db …] [--limit 50]
  *   OLLAMA_URL=http://맥:11434 OLLAMA_MODEL=qwen4:35b-a3b node scripts/enrich-illustrations.js
@@ -12,6 +13,7 @@
  */
 
 import { openIndex, illustrationsDbPath, hasForeignScript } from '../src/tools/illustration-index.js';
+import { sceneSentence, isThinAlt, fixedLesson, unsupportedFacts } from '../src/tools/illustration-summary.js';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => (a.startsWith('--') ? [...acc, [a.slice(2), arr[i + 1]]] : acc), []),
@@ -32,10 +34,16 @@ function prompt(r) {
     r.caption ? `그림 제목: ${r.caption}` : null,
     r.alt ? `그림 설명: ${r.alt}` : null,
     r.para_refs ? `그림이 가리키는 항: ${r.para_refs}항` : null,
-    r.section_text ? `\n그림이 속한 소제목 단락 전문:\n${r.section_text}` : r.para_text ? `관련 항: ${r.para_text}` : null,
+    r.para_text ? `그림이 가리키는 항 본문: ${r.para_text}` : null,
+    r.section_text ? `\n그림이 속한 소제목 단락 전문(단락 요점용 — 이 단락에는 다른 그림·인물·예도 들어 있다):\n${r.section_text}` : null,
+    '',
+    '규칙:',
+    '- 그림이 무엇을 보여 주는지는 이미 그림 설명으로 쓴다. 너는 장면을 다시 묘사하지 않는다.',
+    '- lesson 은 이 그림이 어떤 교훈과 연결되는지 한 문장이다. 그림 제목과 그림이 가리키는 항을 근거로 쓰고, 그림 설명에 없는 사람·행동·장소·연도를 새로 말하지 않는다. 뜻을 반대로 옮기지 않는다(예: "여호와께서 싫어하시는" ≠ "여호와를 싫어하는").',
+    '- 주제어는 그림 설명·그림 제목·그림이 가리키는 항에서만 뽑는다. 단락의 다른 그림·인물·예에서 뽑지 않는다.',
     '',
     '다음 JSON 을 만들어라.',
-    '{"summary": "이 그림이 무엇을 보여 주고 단락의 어떤 교훈과 연결되는지 한국어 2문장",',
+    '{"lesson": "이 그림이 연결되는 교훈 한국어 1문장 (\\"이 그림은\\" 으로 시작)",',
     r.section_text ? ' "section_summary": "소제목 단락 전체의 요점 — 무엇을 가르치고 어떤 성구·예·적용을 드는지 한국어 2~3문장",' : null,
     ' "keywords": ["연설에서 이 그림을 찾을 때 쓸 한국어 주제어 6~10개 — 성경 인물·장면·덕목·상황(예: 청소년, 가족 숭배, 병, 박해)"]}',
   ]
@@ -81,7 +89,8 @@ function parseJson(text) {
   const m = String(text).match(/\{[\s\S]*\}/);
   if (!m) throw new Error(`JSON 없음: ${String(text).slice(0, 120)}`);
   const j = JSON.parse(m[0]);
-  const summary = String(j.summary || '').trim();
+  // 옛 형식(summary)으로 답해도 받는다.
+  const summary = String(j.lesson || j.summary || '').trim();
   const keywords = (Array.isArray(j.keywords) ? j.keywords : String(j.keywords || '').split(','))
     .map((k) => String(k).trim())
     .filter(Boolean)
@@ -102,7 +111,7 @@ async function main() {
           'SELECT * FROM illustrations WHERE summary IS NULL OR (section_text IS NOT NULL AND section_summary IS NULL) ORDER BY id LIMIT ?',
         )
         .all(LIMIT);
-  const update = db.prepare('UPDATE illustrations SET summary = ?, section_summary = ?, keywords = ?, enriched_model = ? WHERE id = ?');
+  const update = db.prepare('UPDATE illustrations SET summary = ?, section_summary = ?, keywords = ?, enriched_model = ?, review_note = ? WHERE id = ?');
   let ok = 0;
   let failed = 0;
   let tokens = 0;
@@ -118,14 +127,20 @@ async function main() {
       }
       // 세 번 다 섞이면 섞인 주제어만 빼고, 요약이 섞였으면 비워 둔다(도구는 그림 설명을 보여 준다).
       const keywords = parsed.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
-      const summary = hasForeignScript(parsed.summary) ? null : parsed.summary;
+      // 요약 = 그림 설명으로 만든 장면 문장(모델 안 거침) + 모델의 교훈 문장.
+      // 설명이 이름·사물 한 줄뿐이면 교훈 문장도 정해진 문장으로 바꾼다(지어낼 틈을 없앤다).
+      const lesson = isThinAlt(r) ? fixedLesson(r) : hasForeignScript(parsed.summary) ? null : parsed.summary;
+      const scene = sceneSentence(r);
+      const summary = lesson ? [scene, lesson].filter(Boolean).join(' ') : null;
+      const facts = lesson && !isThinAlt(r) ? unsupportedFacts(lesson, r) : [];
+      const reviewNote = facts.length ? `입력에 없음: ${facts.join(', ')}` : null;
       const sectionSummary = hasForeignScript(parsed.sectionSummary) ? null : parsed.sectionSummary;
       if (!summary || (r.section_text && !sectionSummary)) {
         // 섞인 부분만 비우고 저장한다(섞인 옛 요약이 남지 않게). 다음 보통 실행 때 다시 시도된다.
-        update.run(summary, sectionSummary, keywords || null, out.model, r.id);
+        update.run(summary, sectionSummary, keywords || null, out.model, reviewNote, r.id);
         throw new Error('요약에 한자·영어가 섞였거나 비어 비워 둠');
       }
-      update.run(summary, sectionSummary, keywords, out.model, r.id);
+      update.run(summary, sectionSummary, keywords, out.model, reviewNote, r.id);
       ok++;
       if (ok % 10 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
     } catch (e) {
