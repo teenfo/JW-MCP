@@ -8,7 +8,7 @@
  *   1. 연구용 「파수대」 새 호 (build-illustration-index.js, 최근 90일 ~ 앞으로 90일)
  *   2. 배부용 「파수대」·「깨어라!」 새 호 (build-library-index.js, 작년·올해)
  *   3. 새 동영상 — 월간 방송·「행복한 삶」·집회 교재 (build-video-index.js, 최근 60일)
- *   4. 로컬 LLM 요약 — 비어 있는 행만 (enrich-illustrations.js, enrich-videos.js)
+ *   4. 로컬 LLM 요약·태그 — 비어 있는 행만 (enrich-illustrations.js, tag-illustrations.js, enrich-videos.js)
  *   5. 결과를 data/index-report.json 에 남긴다 → /api/dash/summary 가 대시보드에 보여 준다.
  *
  * 수집 단계는 이미 받은 문서·동영상을 건너뛰므로 다시 돌려도 안전하다.
@@ -59,6 +59,7 @@ const STEPS = [
   ['파수대 배부용·깨어라', 'scripts/build-library-index.js', []],
   ['동영상', 'scripts/build-video-index.js', ['--since', daysAgo(60)]],
   ['삽화 요약', 'scripts/enrich-illustrations.js', []],
+  ['삽화 태그', 'scripts/tag-illustrations.js', []],
   ['동영상 요약', 'scripts/enrich-videos.js', []],
 ];
 

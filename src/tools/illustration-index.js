@@ -35,6 +35,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, parseCitation, resolveBook, bookLabel } from './wol-document.js';
+import { TAG_AXES, normalizeTag, decodeTags } from './illustration-tags.js';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -82,6 +83,8 @@ CREATE TABLE IF NOT EXISTS illustrations (
   height         INTEGER,
   summary        TEXT,                   -- 로컬 LLM: 2문장 요약
   keywords       TEXT,                   -- 로컬 LLM: 주제어 쉼표 구분
+  tags           TEXT,                   -- 로컬 LLM: 정해진 목록의 태그 "|청소년|용기|" (illustration-tags.js)
+  people         TEXT,                   -- 로컬 LLM: 성경 인물·장소·나라 "|다윗|한나|"
   enriched_model TEXT,
   collected_at   TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (docid, img_src)
@@ -325,7 +328,7 @@ export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = 
     db.exec(SCHEMA);
     // 소제목 단락 열(2026-12-06 추가)이 없는 옛 DB 에 열을 붙인다.
     const icols = new Set(db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name));
-    for (const c of ['section_heading', 'section_paras', 'section_text', 'section_summary']) {
+    for (const c of ['section_heading', 'section_paras', 'section_text', 'section_summary', 'tags', 'people']) {
       if (!icols.has(c)) db.exec(`ALTER TABLE illustrations ADD COLUMN ${c} TEXT`);
     }
   }
@@ -339,6 +342,8 @@ export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = 
 /** 검색어 하나가 각 필드에 있으면 더하는 점수. 설명(alt)·제목(caption)·주제어가 핵심. */
 const FIELD_WEIGHTS = [
   ['keywords', 5],
+  ['tags', 4],
+  ['people', 4],
   ['caption', 4],
   ['alt', 3],
   ['summary', 3],
@@ -375,7 +380,19 @@ function fieldWeights(db) {
   return columnCache.get(db);
 }
 
-export function searchIllustrations(db, { query, scripture, pub, since, limit = 8, langwritten = 'KO' } = {}) {
+/** "청소년, 용기" 또는 ['청소년','용기'] → 목록 태그 배열. 목록에 없는 말이면 오류(조용히 빈 결과를 주지 않게). */
+export function parseTagFilter(tags) {
+  const raw = Array.isArray(tags) ? tags : String(tags || '').split(/[,，]/);
+  const out = [];
+  for (const t of raw.map((x) => String(x).trim()).filter(Boolean)) {
+    const n = normalizeTag(t);
+    if (!n) throw new Error(`목록에 없는 태그입니다: "${t}" — illustration_tag_list 로 목록을 보십시오.`);
+    out.push(n);
+  }
+  return [...new Set(out)];
+}
+
+export function searchIllustrations(db, { query, scripture, pub, since, tags, people, limit = 8, langwritten = 'KO' } = {}) {
   const terms = splitTerms(query);
   const weights = fieldWeights(db);
   const where = [];
@@ -416,6 +433,19 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
     where.push('scripture_keys LIKE ?');
     params.push(`%${key}%`);
   }
+  const tagList = parseTagFilter(tags);
+  if (tagList.length) {
+    if (!weights.some(([c]) => c === 'tags')) throw new Error('이 색인에는 아직 태그가 없습니다.');
+    for (const t of tagList) {
+      where.push('tags LIKE ?');
+      params.push(`%|${t}|%`);
+    }
+  }
+  if (people) {
+    if (!weights.some(([c]) => c === 'people')) throw new Error('이 색인에는 아직 인물 태그가 없습니다.');
+    where.push('people LIKE ?');
+    params.push(`%|${String(people).trim()}|%`);
+  }
   if (pub) {
     where.push('pub_symbol = ?');
     params.push(String(pub));
@@ -439,8 +469,9 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
 
 const WOL_HOST = 'https://wol.jw.org';
 
-export function renderResults(rows, { query, scripture, total }) {
-  const head = `삽화 색인 검색 — ${[query && `"${query}"`, scripture && `성구 ${scripture}`].filter(Boolean).join(', ')} : ${rows.length}건` +
+export function renderResults(rows, { query, scripture, tags, people, total }) {
+  const tagText = Array.isArray(tags) ? tags.join(', ') : tags;
+  const head = `삽화 색인 검색 — ${[query && `"${query}"`, scripture && `성구 ${scripture}`, tagText && `태그 ${tagText}`, people && `인물 ${people}`].filter(Boolean).join(', ')} : ${rows.length}건` +
     (total != null ? ` (색인 전체 ${total}건)` : '');
   if (!rows.length) {
     return `${head}\n\n찾은 그림이 없습니다. 더 넓은 낱말(예: "기도" 대신 "감사")이나 다른 표현으로 다시 찾아 보십시오. 색인 범위 밖이면 WOL 검색이 필요합니다.`;
@@ -453,6 +484,8 @@ export function renderResults(rows, { query, scripture, total }) {
     if (r.alt) out.push(`- 그림 설명: ${r.alt}`);
     if (r.summary) out.push(`- 요약: ${r.summary}`);
     if (r.section_summary) out.push(`- 소제목 단락(${r.section_heading || ''}${r.section_paras ? `, ${r.section_paras}항` : ''}) 요점: ${r.section_summary}`);
+    if (r.tags) out.push(`- 태그: ${decodeTags(r.tags).join(', ')}`);
+    if (r.people) out.push(`- 인물·장소: ${decodeTags(r.people).join(', ')}`);
     if (r.keywords) out.push(`- 주제어: ${r.keywords}`);
     if (r.para_refs) out.push(`- 관련 항: ${r.para_refs}항`);
     if (r.scriptures) out.push(`- 관련 성구: ${r.scriptures}`);
@@ -471,8 +504,9 @@ export function renderResults(rows, { query, scripture, total }) {
 export const illustrationSearchTool = {
   name: 'illustration_search',
   description:
-    '주요 출판물 삽화 색인에서 주제어나 성구로 그림 후보를 찾습니다(현재 범위: 최근 1년 「파수대」 연구용). ' +
-    '그림마다 출처(호·면·기사·연구 주간), 그림 설명(alt), 그림 제목, 소제목, 관련 항·성구, 요약·주제어, wol.jw.org 그림 주소를 돌려줍니다. ' +
+    '주요 출판물 삽화 색인에서 주제어·성구·태그·인물로 그림 후보를 찾습니다(범위: 「파수대」 연구용 최근 1년 남짓, 배부용 「파수대」·「깨어라!」 2024년~, 매월 갱신). ' +
+    '그림마다 출처(호·면·기사·연구 주간), 그림 설명(alt), 그림 제목, 소제목, 관련 항·성구, 그림 요약, 소제목 단락 요점, 태그, wol.jw.org 그림 주소를 돌려줍니다. ' +
+    '태그(대상·상황·활동·성품·교리·그림 종류)는 정해진 목록에서만 쓰며 illustration_tag_list 로 봅니다. ' +
     '그림 파일은 저장하지 않으므로 주소로 열어 봅니다. 연설·과제의 "삽화 후보" 표를 채울 때 씁니다 — 후보 제안만 하고, 사용자가 고른 것만 원고에 넣습니다. ' +
     '색인은 서버에 미리 만들어 둔 것이라 jw.org 에 요청하지 않아 빠릅니다.',
   inputSchema: {
@@ -482,6 +516,11 @@ export const illustrationSearchTool = {
       scripture: { type: 'string', description: '성구로 찾기 — 그 장을 인용한 항에 딸린 그림 (예: "시편 23", "요한복음 3:16")' },
       pub: { type: 'string', description: '출판물 기호로 좁히기 (예: "w" = 「파수대」)' },
       since: { type: 'string', description: '이 호 이후만 (YYYY-MM, 예: "2026-01")' },
+      tags: {
+        type: 'string',
+        description: '태그로 거르기 — 모두 맞는 그림만 (쉼표 구분, 예: "청소년, 용기, 현대 장면"). 목록은 illustration_tag_list',
+      },
+      people: { type: 'string', description: '성경 인물·장소·나라로 거르기 (예: "다윗", "쿠바")' },
       limit: { type: 'number', description: '돌려줄 후보 수 (기본 8, 최대 20)', default: 8 },
       langwritten: { type: 'string', description: '언어 코드 (기본 "KO")', default: 'KO' },
     },
@@ -489,19 +528,57 @@ export const illustrationSearchTool = {
   },
 };
 
-export const illustrationTools = [illustrationSearchTool];
+export const illustrationTagListTool = {
+  name: 'illustration_tag_list',
+  description:
+    '삽화 색인의 태그 목록(축별: 대상·상황·활동·성품·가르침·교리·그림 종류)과 태그마다 그림 수, 많이 나오는 인물·장소를 보여 줍니다. ' +
+    'illustration_search 의 tags·people 필터에 넣을 값을 고를 때 씁니다.',
+  inputSchema: { type: 'object', properties: { langwritten: { type: 'string', default: 'KO' } }, required: [] },
+};
+
+export function tagCounts(db, langwritten = 'KO') {
+  const rows = db.prepare('SELECT tags, people FROM illustrations WHERE lang = ?').all(String(langwritten).toUpperCase());
+  const tags = new Map();
+  const people = new Map();
+  for (const r of rows) {
+    for (const t of decodeTags(r.tags)) tags.set(t, (tags.get(t) || 0) + 1);
+    for (const p of decodeTags(r.people)) people.set(p, (people.get(p) || 0) + 1);
+  }
+  return { total: rows.length, tagged: rows.filter((r) => r.tags).length, tags, people };
+}
+
+export function renderTagList({ total, tagged, tags, people }) {
+  const out = [`삽화 태그 목록 — 그림 ${total}개 중 ${tagged}개에 태그`, ''];
+  for (const [axis, list] of Object.entries(TAG_AXES)) {
+    out.push(`- ${axis}: ${list.map((t) => `${t}(${tags.get(t) || 0})`).join(', ')}`);
+  }
+  const top = [...people.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40);
+  if (top.length) out.push(`- 인물·장소(많은 순): ${top.map(([p, n]) => `${p}(${n})`).join(', ')}`);
+  return out.join('\n');
+}
+
+export const illustrationTools = [illustrationSearchTool, illustrationTagListTool];
 
 export async function handleIllustrationTools(request) {
   const { name, arguments: args = {} } = request.params;
-  if (name !== 'illustration_search') return null;
+  if (name !== 'illustration_search' && name !== 'illustration_tag_list') return null;
   try {
-    if (!args.query && !args.scripture) throw new Error('query(주제어) 또는 scripture(성구) 중 하나는 넣어 주십시오.');
+    if (name === 'illustration_search' && !args.query && !args.scripture && !args.tags && !args.people) {
+      throw new Error('query(주제어)·scripture(성구)·tags(태그)·people(인물) 중 하나는 넣어 주십시오.');
+    }
     const db = openIndex();
     if (!db) throw new Error(`삽화 색인이 아직 없습니다 (${illustrationsDbPath()}). 서버에서 scripts/build-illustration-index.js 를 먼저 실행해야 합니다.`);
     try {
+      if (name === 'illustration_tag_list') {
+        const cols = new Set(db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name));
+        if (!cols.has('tags')) return { content: [{ type: 'text', text: '이 색인에는 아직 태그가 없습니다.' }] };
+        return { content: [{ type: 'text', text: renderTagList(tagCounts(db, args.langwritten || 'KO')) }] };
+      }
       const rows = searchIllustrations(db, args);
       const total = db.prepare('SELECT COUNT(*) AS n FROM illustrations').get().n;
-      return { content: [{ type: 'text', text: renderResults(rows, { query: args.query, scripture: args.scripture, total }) }] };
+      return {
+        content: [{ type: 'text', text: renderResults(rows, { query: args.query, scripture: args.scripture, tags: args.tags, people: args.people, total }) }],
+      };
     } finally {
       db.close();
     }
