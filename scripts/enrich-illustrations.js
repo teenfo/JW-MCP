@@ -11,13 +11,15 @@
  * - 한 번에 하나씩 보낸다(다른 서비스와 같은 맥을 나눠 쓴다).
  */
 
-import { openIndex, illustrationsDbPath } from '../src/tools/illustration-index.js';
+import { openIndex, illustrationsDbPath, hasForeignScript } from '../src/tools/illustration-index.js';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => (a.startsWith('--') ? [...acc, [a.slice(2), arr[i + 1]]] : acc), []),
 );
 const DB_PATH = args.db || illustrationsDbPath();
 const LIMIT = parseInt(args.limit || '100000', 10);
+// --redo-foreign 1: 요약·주제어에 한자·영어가 섞인 행만 다시 만든다.
+const REDO_FOREIGN = Boolean(args['redo-foreign']);
 
 const SYSTEM =
   '너는 여호와의 증인 출판물의 삽화를 색인하는 도우미다. 주어진 그림 설명·그림 제목·관련 항만 근거로 삼고, ' +
@@ -89,16 +91,27 @@ function parseJson(text) {
 async function main() {
   const t0 = Date.now();
   const db = openIndex(DB_PATH, { readonly: false });
-  const rows = db.prepare('SELECT * FROM illustrations WHERE summary IS NULL ORDER BY id LIMIT ?').all(LIMIT);
+  const rows = REDO_FOREIGN
+    ? db.prepare('SELECT * FROM illustrations WHERE summary IS NOT NULL ORDER BY id').all().filter((r) => hasForeignScript(r.summary) || hasForeignScript(r.keywords)).slice(0, LIMIT)
+    : db.prepare('SELECT * FROM illustrations WHERE summary IS NULL ORDER BY id LIMIT ?').all(LIMIT);
   const update = db.prepare('UPDATE illustrations SET summary = ?, keywords = ?, enriched_model = ? WHERE id = ?');
   let ok = 0;
   let failed = 0;
   let tokens = 0;
   for (const r of rows) {
     try {
-      const out = await generate(prompt(r));
-      tokens += out.tokens || 0;
-      const { summary, keywords } = parseJson(out.text);
+      let parsed;
+      let out;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        out = await generate(prompt(r) + (attempt ? '\n\n주의: 한글로만 쓴다. 한자·영어 낱말을 섞지 않는다.' : ''));
+        tokens += out.tokens || 0;
+        parsed = parseJson(out.text);
+        if (!hasForeignScript(parsed.summary) && !hasForeignScript(parsed.keywords)) break;
+      }
+      // 세 번 다 섞이면 섞인 주제어만 빼고, 요약이 섞였으면 비워 둔다(도구는 그림 설명을 보여 준다).
+      const keywords = parsed.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
+      const summary = hasForeignScript(parsed.summary) ? null : parsed.summary;
+      if (!summary) throw new Error('요약에 한자·영어가 섞여 비워 둠');
       update.run(summary, keywords, out.model, r.id);
       ok++;
       if (ok % 10 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);

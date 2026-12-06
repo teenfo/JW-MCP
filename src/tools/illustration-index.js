@@ -270,6 +270,7 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
   const where = [];
   const params = [];
   let score = '0';
+  let matched = '0';
 
   if (terms.length) {
     const parts = [];
@@ -281,6 +282,19 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
       }
     }
     score = parts.join(' + ');
+  }
+  // 여러 낱말 검색은 "맞은 낱말 수"가 먼저다 — "병 인내" 에서 "근위병"(병만 맞음)이
+  // 두 낱말이 다 맞는 그림보다 앞서던 것을 막는다(2026-12-06 품질 측정).
+  const matchedParams = [];
+  if (terms.length > 1) {
+    matched = terms
+      .map((t) => {
+        const like = `%${t.replace(/[%_]/g, '')}%`;
+        const cols = FIELD_WEIGHTS.map(([col]) => `${col} LIKE ?`);
+        for (let i = 0; i < cols.length; i++) matchedParams.push(like);
+        return `(CASE WHEN ${cols.join(' OR ')} THEN 1 ELSE 0 END)`;
+      })
+      .join(' + ');
   }
   // score 자리의 ? 들이 WHERE 의 ? 보다 먼저 온다.
   const scoreParams = params.splice(0);
@@ -303,12 +317,12 @@ export function searchIllustrations(db, { query, scripture, pub, since, limit = 
   params.push(String(langwritten || 'KO').toUpperCase());
 
   const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
-  const sql = `SELECT *, (${score}) AS score FROM illustrations
+  const sql = `SELECT *, (${score}) AS score, (${matched}) AS matched FROM illustrations
     WHERE ${where.join(' AND ')}
     ${terms.length ? `AND (${score}) > 0` : ''}
-    ORDER BY score DESC, issue DESC, page ASC
+    ORDER BY matched DESC, score DESC, issue DESC, page ASC
     LIMIT ${n}`;
-  const all = terms.length ? [...scoreParams, ...params, ...scoreParams] : params;
+  const all = terms.length ? [...scoreParams, ...matchedParams, ...params, ...scoreParams] : params;
   return db.prepare(sql).all(...all);
 }
 
@@ -382,4 +396,18 @@ export async function handleIllustrationTools(request) {
   } catch (error) {
     return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
   }
+}
+
+// ============================================================================
+// 로컬 LLM 출력 점검
+// ============================================================================
+
+/**
+ * 한국어 요약·주제어에 한자·가나·영어 낱말이 섞였는가 — 로컬 모델(qwen)이 가끔 "항해",
+ * "도덕적 bend" 처럼 섞는다(2026-12-06 품질 측정). 성경 책 약칭·JW 같은 짧은 대문자 약어는 허용.
+ */
+export function hasForeignScript(text) {
+  const s = String(text || '');
+  if (/[぀-ヿ一-鿿豈-﫿]/.test(s)) return true;
+  return /\b[a-z]{3,}\b/.test(s);
 }

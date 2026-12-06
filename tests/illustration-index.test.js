@@ -104,3 +104,19 @@ test('성구·호 조건으로 좁힌다', () => {
   assert.deepEqual(searchIllustrations(db, { scripture: '시편 23:4' }).map((r) => r.img_src), ['/a']);
   assert.deepEqual(searchIllustrations(db, { query: '기도 용기', since: '2026-06' }).map((r) => r.img_src), ['/c']);
 });
+
+test('여러 낱말 검색은 맞은 낱말 수가 먼저', () => {
+  const db = new Database(':memory:');
+  db.exec(SCHEMA);
+  const ins = db.prepare(`INSERT INTO illustrations (img_src, docid, doc_url, alt, caption, keywords) VALUES (?, 1, 'u', ?, ?, ?)`);
+  ins.run('/guard', '튜닉을 입은 근위병', '근위병 근위병', '근위병, 로마, 병사');
+  ins.run('/sick', '병상의 자매', '병을 인내하는 자매', '인내');
+  assert.equal(searchIllustrations(db, { query: '병 인내' })[0].img_src, '/sick');
+});
+
+test('한자·영어가 섞인 LLM 출력을 잡는다', async () => {
+  const { hasForeignScript } = await import('../src/tools/illustration-index.js');
+  assert.equal(hasForeignScript('지도, 航海, 원칙'), true);
+  assert.equal(hasForeignScript('도덕적 bend 를'), true);
+  assert.equal(hasForeignScript('JW 방송, 감사, 시 23:4'), false);
+});

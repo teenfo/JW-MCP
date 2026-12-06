@@ -169,6 +169,15 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
     }
   }
   const score = parts.join(' + ');
+  const matchedParams = [];
+  const matched = terms
+    .map((t) => {
+      const like = `%${t.replace(/[%_]/g, '')}%`;
+      const cols = FIELD_WEIGHTS.map(([col]) => `${col} LIKE ?`);
+      for (let i = 0; i < cols.length; i++) matchedParams.push(like);
+      return `(CASE WHEN ${cols.join(' OR ')} THEN 1 ELSE 0 END)`;
+    })
+    .join(' + ');
   const where = ['v.lang = ?'];
   const params = [String(langwritten || 'KO').toUpperCase()];
   if (source) {
@@ -185,15 +194,15 @@ export function searchVideos(db, { query, source, since, experience_only, limit 
   const sql = `
     WITH hits AS (
       SELECT v.*, s.seq, s.start_sec, s.end_sec, s.summary, s.keywords, s.scriptures, s.is_experience,
-             substr(s.text, 1, 300) AS excerpt, (${score}) AS score
+             substr(s.text, 1, 300) AS excerpt, (${score}) AS score, (${matched}) AS matched
       FROM video_segments s JOIN videos v ON v.id = s.video_id
       WHERE ${where.join(' AND ')}
     ),
     ranked AS (
-      SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY score DESC, seq) AS rn FROM hits WHERE score > 0
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY matched DESC, score DESC, seq) AS rn FROM hits WHERE score > 0
     )
-    SELECT * FROM ranked WHERE rn = 1 ORDER BY score DESC, first_published DESC LIMIT ${n}`;
-  return db.prepare(sql).all(...scoreParams, ...params);
+    SELECT * FROM ranked WHERE rn = 1 ORDER BY matched DESC, score DESC, first_published DESC LIMIT ${n}`;
+  return db.prepare(sql).all(...scoreParams, ...matchedParams, ...params);
 }
 
 export function renderVideoResults(rows, { query, total }) {

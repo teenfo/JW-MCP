@@ -10,6 +10,7 @@
  */
 
 import { openVideoIndex, videosDbPath, fmtTime } from '../src/tools/video-index.js';
+import { hasForeignScript } from '../src/tools/illustration-index.js';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => (a.startsWith('--') ? [...acc, [a.slice(2), arr[i + 1]]] : acc), []),
@@ -17,6 +18,8 @@ const args = Object.fromEntries(
 const DB_PATH = args.db || videosDbPath();
 const LIMIT = parseInt(args.limit || '100000', 10);
 const ROLE = process.env.LLMGW_ROLE || 'jw_index';
+// --redo-foreign 1: 요약·주제어에 한자·영어가 섞인 구간만 다시 만든다.
+const REDO_FOREIGN = Boolean(args['redo-foreign']);
 
 const SYSTEM =
   '너는 여호와의 증인 동영상 자막을 색인하는 도우미다. 주어진 자막만 근거로 삼고 없는 내용을 지어내지 않는다. 반드시 JSON 하나만 출력한다.';
@@ -69,16 +72,22 @@ async function main() {
   if (!process.env.LLMGW_URL || !process.env.LLMGW_TOKEN) throw new Error('LLMGW_URL·LLMGW_TOKEN 을 지정하십시오.');
   const t0 = Date.now();
   const db = openVideoIndex(DB_PATH, { readonly: false });
-  const rows = db
-    .prepare(`SELECT s.*, v.title, v.source_label, v.segments FROM video_segments s JOIN videos v ON v.id = s.video_id
-      WHERE s.summary IS NULL ORDER BY v.first_published DESC, s.video_id, s.seq LIMIT ?`)
-    .all(LIMIT);
+  const base = `SELECT s.*, v.title, v.source_label, v.segments FROM video_segments s JOIN videos v ON v.id = s.video_id`;
+  const rows = REDO_FOREIGN
+    ? db.prepare(`${base} WHERE s.summary IS NOT NULL`).all().filter((r) => hasForeignScript(r.summary) || hasForeignScript(r.keywords)).slice(0, LIMIT)
+    : db.prepare(`${base} WHERE s.summary IS NULL ORDER BY v.first_published DESC, s.video_id, s.seq LIMIT ?`).all(LIMIT);
   const update = db.prepare('UPDATE video_segments SET summary=?, keywords=?, scriptures=?, is_experience=?, enriched_model=? WHERE id=?');
   let ok = 0;
   let failed = 0;
   for (const r of rows) {
     try {
-      const p = parse(await generate(prompt(r)));
+      let p;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        p = parse(await generate(prompt(r) + (attempt ? '\n\n주의: 한글로만 쓴다. 한자·영어 낱말을 섞지 않는다.' : '')));
+        if (!hasForeignScript(p.summary) && !hasForeignScript(p.keywords)) break;
+      }
+      p.keywords = p.keywords.split(', ').filter((k) => !hasForeignScript(k)).join(', ');
+      if (hasForeignScript(p.summary)) throw new Error('요약에 한자·영어가 섞여 비워 둠');
       update.run(p.summary, p.keywords, p.scriptures, p.is_experience, `gw:${ROLE}`, r.id);
       ok++;
       if (ok % 20 === 0) console.log(`  ${ok}/${rows.length} (${Math.round((Date.now() - t0) / 1000)}초)`);
