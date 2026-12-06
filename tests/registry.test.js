@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 
 import { allTools, toolNames, callTool } from '../src/tools/registry.js';
 
-test('도구 20종이 모두 등록된다', () => {
-  assert.equal(allTools.length, 20);
+test('도구 21종이 모두 등록된다', () => {
+  assert.equal(allTools.length, 21);
 });
 
 test('상류에서 HTTP 서버에 누락됐던 lesson 도구가 포함된다', () => {
