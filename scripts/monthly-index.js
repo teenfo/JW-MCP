@@ -7,6 +7,7 @@
  * 순서
  *   1. 연구용 「파수대」 새 호 (build-illustration-index.js, 최근 90일 ~ 앞으로 90일)
  *   2. 배부용 「파수대」·「깨어라!」 새 호 (build-library-index.js, 작년·올해)
+ *   2b. 「생활과 봉사 집회 교재」 새 주 (build-extra-index.js --pub mwb, 최근 90일 ~ 앞으로 90일)
  *   3. 새 동영상 — 월간 방송·「행복한 삶」·집회 교재 (build-video-index.js, 최근 60일)
  *   3b. 「색인」 주제 목록(build-pub-index.js, 요청 20번 남짓 — 색인이 갱신되면 새 주제가 들어온다)
  *   4. 로컬 LLM 요약·태그 — 비어 있는 행만 (enrich-illustrations.js, tag-illustrations.js, enrich-videos.js)
@@ -58,6 +59,7 @@ function counts() {
 const STEPS = [
   ['파수대 연구용', 'scripts/build-illustration-index.js', ['--from', daysAgo(90)]],
   ['파수대 배부용·깨어라', 'scripts/build-library-index.js', []],
+  ['집회 교재 삽화', 'scripts/build-extra-index.js', ['--pub', 'mwb']],
   ['동영상', 'scripts/build-video-index.js', ['--since', daysAgo(60)]],
   ['색인 주제 목록', 'scripts/build-pub-index.js', []],
   ['삽화 요약', 'scripts/enrich-illustrations.js', []],
