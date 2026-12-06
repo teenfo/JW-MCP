@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS illustrations (
   tags           TEXT,                   -- 로컬 LLM: 정해진 목록의 태그 "|청소년|용기|" (illustration-tags.js)
   people         TEXT,                   -- 로컬 LLM: 성경 인물·장소·나라 "|다윗|한나|"
   enriched_model TEXT,
+  review_note    TEXT,                   -- 검수 표시: 요약에 입력에 없는 숫자·제목이 있으면 그 목록 (illustration-summary.js)
   collected_at   TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (docid, img_src)
 );
@@ -328,7 +329,7 @@ export function openIndex(dbPath = illustrationsDbPath(), { readonly = true } = 
     db.exec(SCHEMA);
     // 소제목 단락 열(2026-12-06 추가)이 없는 옛 DB 에 열을 붙인다.
     const icols = new Set(db.prepare("SELECT name FROM pragma_table_info('illustrations')").all().map((c) => c.name));
-    for (const c of ['section_heading', 'section_paras', 'section_text', 'section_summary', 'tags', 'people']) {
+    for (const c of ['section_heading', 'section_paras', 'section_text', 'section_summary', 'tags', 'people', 'review_note']) {
       if (!icols.has(c)) db.exec(`ALTER TABLE illustrations ADD COLUMN ${c} TEXT`);
     }
   }
