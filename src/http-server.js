@@ -30,7 +30,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-import { allTools, callTool } from './tools/registry.js';
+import { allTools, callTool, toolsFor } from './tools/registry.js';
 import { openDb, pruneExpired } from './auth/db.js';
 import { UserStore } from './auth/users.js';
 import { OAuthStore, buildAuthRouter, composeBaseUrl } from './auth/oauth.js';
@@ -136,14 +136,14 @@ function createMcpServer(principal) {
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: allTools }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolsFor({ principal }) }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const started = Date.now();
     let result;
     let failed = null;
     try {
-      result = await callTool(request);
+      result = await callTool(request, { principal });
       if (result?.isError) {
         // 도구가 자체적으로 오류 응답을 만든 경우도 실패로 집계한다.
         failed = String(result.content?.[0]?.text || 'tool reported isError').slice(0, 300);
