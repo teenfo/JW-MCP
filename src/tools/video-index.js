@@ -163,10 +163,11 @@ const FIELD_WEIGHTS = [
  * 구간 단위로 찾고, 같은 동영상은 가장 잘 맞는 구간 하나로 묶는다.
  * experience_only: 경험담·인터뷰 구간만.
  */
-export function searchVideos(db, { query, source, since, experience_only, tags, people, limit = 8, langwritten = 'KO' } = {}) {
-  const terms = splitTerms(query);
+export function searchVideos(db, { query, source, since, experience_only, tags, people, limit = 8, langwritten = 'KO', onlySegments } = {}) {
+  // onlySegments: 뜻 검색이 고른 구간 id — 낱말 점수·동영상 묶기 없이 필터만 적용해 구간을 다 돌려준다.
+  const terms = onlySegments ? [] : splitTerms(query);
   const tagList = parseTagFilter(tags);
-  if (!terms.length && !tagList.length && !people) throw new Error('query(주제어)·tags(태그)·people(인물) 중 하나는 넣어 주십시오.');
+  if (!onlySegments && !terms.length && !tagList.length && !people) throw new Error('query(주제어)·tags(태그)·people(인물) 중 하나는 넣어 주십시오.');
   const hasTags = db.prepare("SELECT 1 FROM pragma_table_info('videos') WHERE name = 'tags'").get();
   if ((tagList.length || people) && !hasTags) throw new Error('이 동영상 색인에는 아직 태그가 없습니다.');
   const parts = [];
@@ -207,6 +208,18 @@ export function searchVideos(db, { query, source, since, experience_only, tags, 
   if (people) {
     where.push('v.people LIKE ?');
     params.push(`%|${String(people).trim()}|%`);
+  }
+
+  if (onlySegments) {
+    if (!onlySegments.length) return [];
+    where.push(`s.id IN (${onlySegments.map((x) => parseInt(x, 10) || 0).join(',')})`);
+    return db
+      .prepare(
+        `SELECT v.*, s.id AS seg_id, s.seq, s.start_sec, s.end_sec, s.summary, s.keywords, s.scriptures, s.is_experience,
+                substr(s.text, 1, 300) AS excerpt
+         FROM video_segments s JOIN videos v ON v.id = s.video_id WHERE ${where.join(' AND ')}`,
+      )
+      .all(...params);
   }
 
   const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
@@ -251,14 +264,20 @@ export function renderVideoResults(rows, { query, tags, people, total }) {
 export const videoSearchTool = {
   name: 'video_search',
   description:
-    'jw.org 동영상 자막 색인에서 주제어·태그·인물로 동영상 후보를 찾습니다(범위: 월간 JW 방송·연설, 아침 숭배, 대회 프로그램, 인터뷰와 경험담, 청소년·가족, 「여호와의 친구가 되세요」, 성경 책 소개·성경 드라마, 집회 교재 동영상, 「행복한 삶」 책 동영상). ' +
+    'jw.org 동영상 자막 색인에서 주제어·연설 요점 문장·태그·인물로 동영상 후보를 찾습니다 — 검색어는 뜻이 가까운 구간까지 찾는 뜻 검색을 함께 씁니다(범위: 월간 JW 방송·연설, 아침 숭배, 대회 프로그램, 인터뷰와 경험담, 청소년·가족, 「여호와의 친구가 되세요」, 성경 책 소개·성경 드라마, 집회 교재 동영상, 「행복한 삶」 책 동영상). ' +
     '태그는 삽화와 같은 고정 목록(illustration_tag_list)이며, 삽화와 동영상을 한 번에 보려면 tag_search 를 씁니다. ' +
     '긴 동영상은 구간별로 색인되어 있어 맞는 구간의 시작 시각을 함께 돌려줍니다. 결과마다 출처·게시일·길이, 요약, 주제어, 성구, 경험담 여부, jw.org 동영상 주소가 붙습니다. ' +
     '연설의 예화·경험담 후보를 찾을 때 씁니다 — 후보 제안만 하고 사용자가 고른 것만 원고에 넣습니다. jw.org 에 요청하지 않아 빠릅니다.',
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '주제어 (여러 낱말은 공백·쉼표로 구분, 예: "감사 경험담", "병 인내")' },
+      query: { type: 'string', description: '찾을 내용 — 낱말(예: "감사 경험담")이나 연설 요점 문장(예: "박해 속에서도 충실을 지킨 형제의 경험") 모두 됩니다' },
+      mode: {
+        type: 'string',
+        enum: ['auto', 'hybrid', 'semantic', 'keyword'],
+        description: '검색 방식 — auto(기본: 뜻+낱말 혼합, 안 되면 낱말), semantic(뜻만), keyword(낱말만). 문장으로 찾을 때는 기본값이 좋습니다',
+        default: 'auto',
+      },
       source: {
         type: 'string',
         description:
@@ -285,9 +304,11 @@ export async function handleVideoTools(request) {
     const db = openVideoIndex();
     if (!db) throw new Error(`동영상 색인이 아직 없습니다 (${videosDbPath()}). 서버에서 scripts/build-video-index.js 를 먼저 실행해야 합니다.`);
     try {
-      const rows = searchVideos(db, args);
+      const { smartSearchVideos, methodLine } = await import('./smart-search.js');
+      const found = await smartSearchVideos(db, args);
       const total = db.prepare('SELECT COUNT(*) AS n FROM videos').get().n;
-      return { content: [{ type: 'text', text: renderVideoResults(rows, { query: args.query, tags: args.tags, people: args.people, total }) }] };
+      const text = renderVideoResults(found.rows, { query: args.query, tags: args.tags, people: args.people, total });
+      return { content: [{ type: 'text', text: args.query ? `${text}\n${methodLine(found)}` : text }] };
     } finally {
       db.close();
     }

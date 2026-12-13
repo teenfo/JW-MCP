@@ -393,8 +393,9 @@ export function parseTagFilter(tags) {
   return [...new Set(out)];
 }
 
-export function searchIllustrations(db, { query, scripture, pub, since, tags, people, limit = 8, langwritten = 'KO' } = {}) {
-  const terms = splitTerms(query);
+export function searchIllustrations(db, { query, scripture, pub, since, tags, people, limit = 8, langwritten = 'KO', onlyIds } = {}) {
+  // onlyIds: 뜻 검색이 고른 후보 id — 낱말 점수 없이 필터만 적용한다(순서는 부르는 쪽이 맞춘다).
+  const terms = onlyIds ? [] : splitTerms(query);
   const weights = fieldWeights(db);
   const where = [];
   const params = [];
@@ -457,8 +458,12 @@ export function searchIllustrations(db, { query, scripture, pub, since, tags, pe
   }
   where.push('lang = ?');
   params.push(String(langwritten || 'KO').toUpperCase());
+  if (onlyIds) {
+    if (!onlyIds.length) return [];
+    where.push(`id IN (${onlyIds.map((x) => parseInt(x, 10) || 0).join(',')})`);
+  }
 
-  const n = Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
+  const n = onlyIds ? onlyIds.length : Math.max(1, Math.min(parseInt(limit, 10) || 8, 20));
   const sql = `SELECT *, (${score}) AS score, (${matched}) AS matched FROM illustrations
     WHERE ${where.join(' AND ')}
     ${terms.length ? `AND (${score}) > 0` : ''}
@@ -505,7 +510,7 @@ export function renderResults(rows, { query, scripture, tags, people, total }) {
 export const illustrationSearchTool = {
   name: 'illustration_search',
   description:
-    '주요 출판물 삽화 색인에서 주제어·성구·태그·인물로 그림 후보를 찾습니다(범위: 「파수대」 연구용 최근 1년 남짓, 배부용 「파수대」·「깨어라!」 2024년~, 매월 갱신). ' +
+    '주요 출판물 삽화 색인에서 주제어·연설 요점 문장·성구·태그·인물로 그림 후보를 찾습니다 — 검색어는 뜻이 가까운 그림까지 찾는 뜻 검색을 함께 씁니다(범위: 「파수대」 연구용 최근 1년 남짓, 배부용 「파수대」·「깨어라!」 2024년~, 매월 갱신). ' +
     '그림마다 출처(호·면·기사·연구 주간), 그림 설명(alt), 그림 제목, 소제목, 관련 항·성구, 그림 요약, 소제목 단락 요점, 태그, wol.jw.org 그림 주소를 돌려줍니다. ' +
     '태그(대상·상황·활동·성품·교리·그림 종류)는 정해진 목록에서만 쓰며 illustration_tag_list 로 봅니다. ' +
     '그림 파일은 저장하지 않으므로 주소로 열어 봅니다. 연설·과제의 "삽화 후보" 표를 채울 때 씁니다 — 후보 제안만 하고, 사용자가 고른 것만 원고에 넣습니다. ' +
@@ -513,7 +518,13 @@ export const illustrationSearchTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: '주제어 (여러 낱말은 공백·쉼표로 구분, 예: "감사 기도", "용기, 청소년")' },
+      query: { type: 'string', description: '찾을 내용 — 낱말(예: "감사 기도")이나 연설 요점 문장(예: "기도가 응답되었다고 느낀 체험") 모두 됩니다' },
+      mode: {
+        type: 'string',
+        enum: ['auto', 'hybrid', 'semantic', 'keyword'],
+        description: '검색 방식 — auto(기본: 뜻+낱말 혼합, 안 되면 낱말), semantic(뜻만), keyword(낱말만). 문장으로 찾을 때는 기본값이 좋습니다',
+        default: 'auto',
+      },
       scripture: { type: 'string', description: '성구로 찾기 — 그 장을 인용한 항에 딸린 그림 (예: "시편 23", "요한복음 3:16")' },
       pub: { type: 'string', description: '출판물 기호로 좁히기 (예: "w" = 「파수대」)' },
       since: { type: 'string', description: '이 호 이후만 (YYYY-MM, 예: "2026-01")' },
@@ -575,11 +586,11 @@ export async function handleIllustrationTools(request) {
         if (!cols.has('tags')) return { content: [{ type: 'text', text: '이 색인에는 아직 태그가 없습니다.' }] };
         return { content: [{ type: 'text', text: renderTagList(tagCounts(db, args.langwritten || 'KO')) }] };
       }
-      const rows = searchIllustrations(db, args);
+      const { smartSearchIllustrations, methodLine } = await import('./smart-search.js');
+      const found = await smartSearchIllustrations(db, args);
       const total = db.prepare('SELECT COUNT(*) AS n FROM illustrations').get().n;
-      return {
-        content: [{ type: 'text', text: renderResults(rows, { query: args.query, scripture: args.scripture, tags: args.tags, people: args.people, total }) }],
-      };
+      const text = renderResults(found.rows, { query: args.query, scripture: args.scripture, tags: args.tags, people: args.people, total });
+      return { content: [{ type: 'text', text: args.query ? `${text}\n${methodLine(found)}` : text }] };
     } finally {
       db.close();
     }
