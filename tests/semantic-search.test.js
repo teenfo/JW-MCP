@@ -95,6 +95,8 @@ test('게이트웨이 설정이 없으면 낱말 검색으로 돌아간다', asy
   assert.equal(out.rows[0].id, 1);
 });
 
+let gatewayModel = 'toy';
+
 test('뜻 검색: 낱말이 안 맞아도 뜻이 가까운 그림을 찾고, 필터는 그대로 적용된다', async () => {
   const illus = makeIllusDb();
   process.env.JW_VECTORS_DB = makeVectors([[1, '용서'], [2, '기도 응답'], [3, '노아 방주']], 'I');
@@ -104,7 +106,7 @@ test('뜻 검색: 낱말이 안 맞아도 뜻이 가까운 그림을 찾고, 필
     req.on('end', () => {
       const { input } = JSON.parse(body);
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ status: 'ok', model: 'toy', embeddings: input.map(vecFor) }));
+      res.end(JSON.stringify({ status: 'ok', model: gatewayModel, embeddings: input.map(vecFor) }));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -127,6 +129,12 @@ test('뜻 검색: 낱말이 안 맞아도 뜻이 가까운 그림을 찾고, 필
     const h = await smartSearchIllustrations(db, { query: '방주를 지은 노아', mode: 'hybrid' });
     assert.equal(h.method, 'hybrid');
     assert.equal(h.rows[0].id, 3);
+    // 게이트웨이 모델이 바뀌어 저장된 벡터와 다르면(차원이 같아도) 낱말 검색으로 돌아간다
+    gatewayModel = 'other';
+    const m = await smartSearchIllustrations(db, { query: '방주를 지은 노아 새 질의' });
+    assert.equal(m.method, 'keyword');
+    assert.match(m.note, /모델/);
+    gatewayModel = 'toy';
     db.close();
   } finally {
     server.close();

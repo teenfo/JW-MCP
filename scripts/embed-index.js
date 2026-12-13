@@ -23,6 +23,9 @@ const BATCH = Math.max(1, Math.min(parseInt(args.batch || '32', 10), 128));
 const LIMIT = parseInt(args.limit || '1000000', 10);
 const REDO = Boolean(args.redo);
 
+/** 읽은 색인 DB 의 종류('I'·'V') — 읽지 못한 종류의 벡터는 지우지 않는다(경로를 잘못 주면 벡터가 통째로 사라지던 문제). */
+const readKinds = new Set();
+
 function sources() {
   const out = [];
   const idb = openIndex(args.illus || illustrationsDbPath());
@@ -31,6 +34,9 @@ function sources() {
       out.push({ kind: 'I', id: r.id, text: illustrationText(r) });
     }
     idb.close();
+    readKinds.add('I');
+  } else {
+    console.log('삽화 색인 DB 를 열지 못함 — 삽화 벡터는 그대로 둠');
   }
   const vdb = openVideoIndex(args.videos || videosDbPath());
   if (vdb) {
@@ -39,6 +45,9 @@ function sources() {
       .all();
     for (const r of rows) out.push({ kind: 'V', id: r.id, text: segmentText(r) });
     vdb.close();
+    readKinds.add('V');
+  } else {
+    console.log('동영상 색인 DB 를 열지 못함 — 동영상 벡터는 그대로 둠');
   }
   return out;
 }
@@ -70,7 +79,7 @@ async function main() {
   const currentModel = (await embedWithRetry(['모델 확인'])).model;
 
   const live = new Set(items.map((it) => `${it.kind}${it.id}`));
-  const gone = [...have.keys()].filter((k) => !live.has(k));
+  const gone = [...have.keys()].filter((k) => readKinds.has(k[0]) && !live.has(k));
   const del = db.prepare('DELETE FROM vectors WHERE kind = ? AND ref_id = ?');
   for (const k of gone) del.run(k[0], parseInt(k.slice(1), 10));
 
