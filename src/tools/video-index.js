@@ -275,7 +275,7 @@ export const videoSearchTool = {
       mode: {
         type: 'string',
         enum: ['auto', 'hybrid', 'semantic', 'keyword'],
-        description: '검색 방식 — auto(기본: 뜻+낱말 혼합, 안 되면 낱말), semantic(뜻만), keyword(낱말만). 문장으로 찾을 때는 기본값이 좋습니다',
+        description: '검색 방식 — auto(기본: 뜻 검색, 안 되면 낱말), hybrid(뜻+낱말 혼합), semantic(뜻만), keyword(낱말만, 정확한 낱말·이름이 꼭 들어가야 할 때)',
         default: 'auto',
       },
       source: {

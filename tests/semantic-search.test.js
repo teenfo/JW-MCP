@@ -120,7 +120,11 @@ test('뜻 검색: 낱말이 안 맞아도 뜻이 가까운 그림을 찾고, 필
     // 필터: pub=lfb 이면 노아 그림만
     const f = await smartSearchIllustrations(db, { query: '기도가 응답된 체험', pub: 'lfb' });
     assert.deepEqual(f.rows.map((r) => r.id), [3]);
-    const h = await smartSearchIllustrations(db, { query: '방주를 지은 노아' });
+    // 기본(auto)은 뜻 검색, 혼합은 mode=hybrid 로만
+    const a = await smartSearchIllustrations(db, { query: '방주를 지은 노아' });
+    assert.equal(a.method, 'semantic');
+    assert.equal(a.rows[0].id, 3);
+    const h = await smartSearchIllustrations(db, { query: '방주를 지은 노아', mode: 'hybrid' });
     assert.equal(h.method, 'hybrid');
     assert.equal(h.rows[0].id, 3);
     db.close();

@@ -2,9 +2,14 @@
  * 삽화·동영상 검색의 순위 정하기 — 낱말 검색(LIKE)과 뜻 검색(임베딩)을 합친다.
  *
  * mode
- *   auto     (기본) 검색어가 있고 벡터·게이트웨이가 되면 혼합, 아니면 낱말
+ *   auto     (기본) 검색어가 있고 벡터·게이트웨이가 되면 뜻 검색, 아니면 낱말
  *   hybrid   뜻 검색 순위 + 낱말 검색 순위를 RRF 로 합침 (뜻 1 : 낱말 0.5)
- *   semantic 뜻 검색만
+ *   semantic 뜻 검색만 (auto 와 같다)
+ *
+ * auto 를 혼합이 아니라 뜻 검색으로 둔 까닭(2026-12-13 실측, 질의 20개 × 상위 5, Claude 판정):
+ *   삽화 nDCG@5 뜻 0.83 · 혼합 0.75 · 낱말 0.36, 동영상 뜻 0.88 · 혼합 0.78.
+ *   문장 질의에서 낱말 검색이 끌어오는 항목은 낱말만 겹치고 주제가 빗나간 것이 많았다.
+ * 뜻 검색 후보(상위 SEM_POOL)가 필터에 모두 걸러지면 낱말 검색 결과로 돌아간다.
  *   keyword  낱말 검색만 (예전 방식)
  *
  * 필터(pub·since·tags·people·scripture·source·experience_only)는 어느 방식이든 그대로 적용된다 —
@@ -63,9 +68,12 @@ export async function smartSearchIllustrations(db, args = {}) {
   const byId = new Map(filtered.map((r) => [r.id, r]));
   const semIds = ranked.filter((id) => byId.has(id));
 
+  if (!semIds.length) {
+    return { rows: searchIllustrations(db, args), method: 'keyword', note: '조건에 맞는 뜻 검색 후보가 없어 낱말 검색 결과입니다' };
+  }
   let order = semIds;
   let method = 'semantic';
-  if (sem.mode !== 'semantic') {
+  if (sem.mode === 'hybrid') {
     let kw = [];
     try {
       kw = searchIllustrations(db, { ...args, limit: 20 });
@@ -95,9 +103,12 @@ export async function smartSearchVideos(db, args = {}) {
   }
   const semIds = [...best.keys()];
 
+  if (!semIds.length) {
+    return { rows: searchVideos(db, args), method: 'keyword', note: '조건에 맞는 뜻 검색 후보가 없어 낱말 검색 결과입니다' };
+  }
   let order = semIds;
   let method = 'semantic';
-  if (sem.mode !== 'semantic') {
+  if (sem.mode === 'hybrid') {
     let kw = [];
     try {
       kw = searchVideos(db, { ...args, limit: 20 });

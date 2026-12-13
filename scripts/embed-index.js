@@ -14,7 +14,7 @@
 import { openIndex, illustrationsDbPath } from '../src/tools/illustration-index.js';
 import { openVideoIndex, videosDbPath } from '../src/tools/video-index.js';
 import { openVectors, vectorsDbPath, illustrationText, segmentText, textHash, toBlob, normalize } from '../src/tools/semantic-index.js';
-import { embedTexts, embedRole } from '../src/llm/embed.js';
+import { embedTexts, embedRole, embedConfigured } from '../src/llm/embed.js';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => (a.startsWith('--') ? [...acc, [a.slice(2), arr[i + 1]]] : acc), []),
@@ -57,6 +57,10 @@ async function embedWithRetry(texts) {
 }
 
 async function main() {
+  if (!embedConfigured()) {
+    console.log('LLMGW_URL·LLMGW_TOKEN 이 없어 건너뜀 (뜻 검색 벡터를 만들지 않음)');
+    return;
+  }
   const role = embedRole();
   const items = sources();
   const db = openVectors(args.out || vectorsDbPath(), { readonly: false });
