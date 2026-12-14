@@ -23,6 +23,7 @@ import { guidebookTools, handleGuidebookTools } from './guidebook-tools.js';
 import { illustrationTools, handleIllustrationTools } from './illustration-index.js';
 import { pubIndexTools, handlePubIndexTools } from './pub-index.js';
 import { videoTools, handleVideoTools } from './video-index.js';
+import { tagSearchTools, handleTagSearch } from './tag-search.js';
 import {
   guideTools,
   handleGuideTools,
@@ -48,6 +49,8 @@ export const allTools = [
   ...pubIndexTools,
   // 동영상 자막 색인 — 서버에 미리 수집한 SQLite 만 읽는다(scripts/build-video-index.js).
   ...videoTools,
+  // 삽화+동영상 태그 검색 — 두 색인을 같은 고정 태그로 함께 거른다.
+  ...tagSearchTools,
   // 개인 정리 지침(guide_*) — jw.org 를 부르지 않고 서버 디스크의 md 만 읽는다.
   ...guideTools,
   guideUpdateTool, // 관리자 전용 — toolsFor() 가 일반 계정에는 숨긴다
@@ -65,6 +68,7 @@ const toolHandlers = [
   handleIllustrationTools,
   handlePubIndexTools,
   handleVideoTools,
+  handleTagSearch,
   handleGuideTools,
   handleGuideUpdate,
 ];
