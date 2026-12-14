@@ -58,6 +58,7 @@ function makeVectors(rows, kind) {
 
 test('Qwen3 역할이면 질의에 검색 지시문을 붙이고, 다른 모델은 그대로 둔다', () => {
   assert.match(queryText('용서', 'embed_qwen3'), /^Instruct: .*\nQuery: 용서$/s);
+  assert.match(queryText('용서', 'embed_search'), /^Instruct: /);
   assert.equal(queryText('용서', 'embed'), '용서');
 });
 

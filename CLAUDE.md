@@ -68,7 +68,7 @@ src/
 
 - 벡터는 `data/vectors.db`(`JW_VECTORS_DB`) — `scripts/embed-index.js` 가 색인 글(요약·주제어·그림 설명·자막)을
   임베딩해 바뀐 행만 갱신한다. 월간 갱신(`monthly-index.js`) 마지막 단계.
-- 질의 임베딩은 hosub 로컬 게이트웨이(`LLMGW_URL`·`LLMGW_TOKEN`, 역할 `LLMGW_EMBED_ROLE` 기본 `embed_qwen3`)로 한다.
+- 질의 임베딩은 hosub 로컬 게이트웨이(`LLMGW_URL`·`LLMGW_TOKEN`, 역할 `LLMGW_EMBED_ROLE` 기본 `embed_search`)로 한다.
   **jw.org 자료 요청이 아니므로** safeFetch 대상이 아니고, 그래서 `src/tools/` 밖 `src/llm/` 에 둔다.
   `src/tools/` 에서 전역 fetch 를 쓰지 말 것(테스트가 막는다).
 - 게이트웨이·벡터가 없거나 오류면 조용히 낱말 검색으로 돌아가고, 응답 끝 "검색 방식:" 줄에 이유를 적는다.

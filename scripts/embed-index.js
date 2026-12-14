@@ -2,7 +2,7 @@
 /**
  * 뜻 검색 벡터 만들기 — 삽화·동영상 구간의 색인 글을 로컬 게이트웨이로 임베딩해 data/vectors.db 에 둔다.
  *
- *   LLMGW_URL=… LLMGW_TOKEN=… [LLMGW_EMBED_ROLE=embed_qwen3] node scripts/embed-index.js \
+ *   LLMGW_URL=… LLMGW_TOKEN=… [LLMGW_EMBED_ROLE=embed_search] node scripts/embed-index.js \
  *     [--illus …/illustrations.db] [--videos …/videos.db] [--out …/vectors.db] [--batch 32] [--limit N] [--redo 1]
  *
  * - **jw.org 에 요청하지 않는다.** 입력은 색인 DB 의 글(요약·주제어·그림 설명·자막)뿐이다.

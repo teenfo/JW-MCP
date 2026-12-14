@@ -7,12 +7,15 @@
  * 환경변수
  *   LLMGW_URL         http://127.0.0.1:8603
  *   LLMGW_TOKEN       jwmcp 서비스 토큰
- *   LLMGW_EMBED_ROLE  임베딩 역할 (기본 embed_qwen3 — 2026-12-13 비교에서 Qwen3-Embedding-4B 채택)
+ *   LLMGW_EMBED_ROLE  임베딩 역할 (기본 embed_search — 게이트웨이 roles.yaml 에서 qwen3-embedding:4b,
+ *                     2026-12-13 비교에서 Qwen3-Embedding-4B 채택)
+ *   LLMGW_EMBED_INSTRUCT  질의에 Qwen3 검색 지시문을 붙일지 (1/0). 없으면 역할 이름으로 정한다 —
+ *                     embed_search·*qwen3* 는 붙인다. 역할의 모델을 Qwen3 아닌 것으로 바꾸면 0 으로.
  *
  * 모델 비교(질의 30개, Claude 직접 판정): Outline 「임베딩 모델 3종 비교」(2026-12-13).
  */
 
-export const DEFAULT_EMBED_ROLE = 'embed_qwen3';
+export const DEFAULT_EMBED_ROLE = 'embed_search';
 
 export function embedRole() {
   return process.env.LLMGW_EMBED_ROLE || DEFAULT_EMBED_ROLE;
@@ -28,7 +31,9 @@ export function embedConfigured() {
  */
 export function queryText(query, role = embedRole()) {
   const q = String(query || '').trim();
-  if (/qwen3/i.test(role)) {
+  const env = process.env.LLMGW_EMBED_INSTRUCT;
+  const instruct = env === '1' ? true : env === '0' ? false : role === 'embed_search' || /qwen3/i.test(role);
+  if (instruct) {
     return `Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: ${q}`;
   }
   return q;
