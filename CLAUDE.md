@@ -25,12 +25,14 @@ src/
 │   ├── guidebook-tools.js  「성경 안내서」(gwt) — wol-document 위의 얇은 층
 │   ├── guide-tools.js    개인 정리 지침(guide_*) — 디스크 md 읽기 전용, 외부 요청 없음
 │   ├── captions-tool.js
+│   ├── semantic-index.js smart-search.js  뜻 검색(벡터 저장·순위) — 삽화·동영상·태그 검색이 씀
 │   └── rtf-parser.js     rtf-utils.js
 ├── auth/
 │   ├── db.js             SQLite 스키마 (사용자·클라이언트·코드·토큰·사용량)
 │   ├── users.js          가입·비밀번호(scrypt)·승인·상태 전이
 │   ├── session.js        브라우저 세션 (무상태 서명 쿠키)
 │   └── oauth.js          OAuth 2.1 인증 서버 + 계정/관리자 라우트
+├── llm/embed.js          로컬 LLM 게이트웨이 임베딩 호출 (jw.org 요청 아님 — 아래 "뜻 검색")
 ├── dash/api.js           대시보드용 내부 API (/api/dash/*)
 └── web/pages.js          로그인·가입·동의·계정·관리자 HTML
 ```
@@ -58,6 +60,20 @@ src/
 - 모든 응답 맨 앞에 "개인 정리 지침 — jw.org 원문이 아닙니다" 머리말을 붙인다. 원문 도구와
   섞이지 않게 하는 장치이므로 빼지 말 것.
 - 이 도구에 네트워크 요청을 넣지 말 것. 성구·교재는 원문 도구의 몫이다.
+
+## 뜻 검색 (임베딩)
+
+`illustration_search` · `video_search` · `tag_search` 는 검색어가 있으면 **뜻 검색**을 기본으로 쓴다
+(mode `auto`; `hybrid`·`semantic`·`keyword` 선택 가능).
+
+- 벡터는 `data/vectors.db`(`JW_VECTORS_DB`) — `scripts/embed-index.js` 가 색인 글(요약·주제어·그림 설명·자막)을
+  임베딩해 바뀐 행만 갱신한다. 월간 갱신(`monthly-index.js`) 마지막 단계.
+- 질의 임베딩은 hosub 로컬 게이트웨이(`LLMGW_URL`·`LLMGW_TOKEN`, 역할 `LLMGW_EMBED_ROLE` 기본 `embed_search`)로 한다.
+  **jw.org 자료 요청이 아니므로** safeFetch 대상이 아니고, 그래서 `src/tools/` 밖 `src/llm/` 에 둔다.
+  `src/tools/` 에서 전역 fetch 를 쓰지 말 것(테스트가 막는다).
+- 게이트웨이·벡터가 없거나 오류면 조용히 낱말 검색으로 돌아가고, 응답 끝 "검색 방식:" 줄에 이유를 적는다.
+- 모델을 바꾸면 벡터 차원이 달라진다 — `embed-index.js` 가 모델이 다른 행을 다시 임베딩한다(전체 40분쯤).
+- auto 를 혼합이 아닌 뜻 검색으로 둔 근거는 `smart-search.js` 상단 주석(2026-12-13 실측).
 
 ## 새 서적이 나왔을 때
 
