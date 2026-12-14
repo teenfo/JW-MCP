@@ -34,8 +34,9 @@ function clampLimit(limit, def = 8) {
  * 게이트웨이가 돌려준 모델 이름을 함께 둔다 — 저장된 벡터와 모델이 다르면 차원이 같아도 비교할 수 없다.
  */
 const qcache = new Map();
-async function queryVector(query) {
+async function queryVector(query, { fresh = false } = {}) {
   const key = `${embedRole()}\u0000${String(query).trim()}`;
+  if (fresh) qcache.delete(key);
   if (qcache.has(key)) return qcache.get(key);
   const res = await embedTexts([queryText(String(query).trim())]);
   const out = { vec: normalize(res[0]), model: res.model };
@@ -56,7 +57,9 @@ async function prepareSemantic(kind, args) {
   try {
     const store = loadVectors(kind);
     if (!store) return { why: '뜻 검색 벡터가 아직 없어 낱말 검색만 했습니다(scripts/embed-index.js)' };
-    const q = await queryVector(args.query);
+    let q = await queryVector(args.query);
+    // 캐시된 질의 벡터가 옛 모델 것이면(벡터를 새 모델로 다시 만든 뒤) 한 번 새로 임베딩한다
+    if (q.model && store.model && q.model !== store.model) q = await queryVector(args.query, { fresh: true });
     if (q.model && store.model && q.model !== store.model) {
       return { why: `검색어 모델(${q.model})과 벡터 모델(${store.model})이 달라 낱말 검색만 했습니다 — scripts/embed-index.js 로 다시 만들어야 합니다` };
     }

@@ -135,7 +135,10 @@ test('뜻 검색: 낱말이 안 맞아도 뜻이 가까운 그림을 찾고, 필
     const m = await smartSearchIllustrations(db, { query: '방주를 지은 노아 새 질의' });
     assert.equal(m.method, 'keyword');
     assert.match(m.note, /모델/);
+    // 벡터를 새 모델로 다시 만든 경우: 캐시된 옛 질의 벡터를 버리고 다시 임베딩해 뜻 검색으로 돌아온다
     gatewayModel = 'toy';
+    const r = await smartSearchIllustrations(db, { query: '방주를 지은 노아 새 질의' });
+    assert.equal(r.method, 'semantic');
     db.close();
   } finally {
     server.close();
