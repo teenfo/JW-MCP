@@ -66,6 +66,8 @@ const STEPS = [
   ['삽화 태그', 'scripts/tag-illustrations.js', []],
   ['동영상 요약', 'scripts/enrich-videos.js', []],
   ['동영상 태그', 'scripts/tag-videos.js', []],
+  // 요약·태그가 채워진 뒤라야 색인 글이 확정된다 — 바뀐 행만 다시 임베딩
+  ['뜻 검색 벡터', 'scripts/embed-index.js', []],
 ];
 
 function main() {

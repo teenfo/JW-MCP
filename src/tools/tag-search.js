@@ -55,19 +55,21 @@ export async function handleTagSearch(request) {
   try {
     if (!parseTagFilter(args.tags).length && !args.people) throw new Error('tags(태그) 또는 people(인물)을 넣어 주십시오. 목록은 illustration_tag_list');
     const opts = { tags: args.tags, people: args.people, query: args.query, limit: args.limit || 6, langwritten: args.langwritten || 'KO' };
-    const run = (open, search) => {
+    // 주제어를 더하면 삽화·동영상 검색과 같은 순위(뜻+낱말)로 좁힌다.
+    const { smartSearchIllustrations, smartSearchVideos } = await import('./smart-search.js');
+    const run = async (open, search, smart) => {
       const db = open();
       if (!db) return { rows: [], error: '색인이 아직 없습니다' };
       try {
-        return { rows: search(db, opts) };
+        return { rows: opts.query ? (await smart(db, opts)).rows : search(db, opts) };
       } catch (e) {
         return { rows: [], error: e.message };
       } finally {
         db.close();
       }
     };
-    const illus = run(() => openIndex(illustrationsDbPath()), searchIllustrations);
-    const videos = run(() => openVideoIndex(), searchVideos);
+    const illus = await run(() => openIndex(illustrationsDbPath()), searchIllustrations, smartSearchIllustrations);
+    const videos = await run(() => openVideoIndex(), searchVideos, smartSearchVideos);
     return { content: [{ type: 'text', text: renderTagSearch({ ...opts, illus, videos }) }] };
   } catch (error) {
     return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
